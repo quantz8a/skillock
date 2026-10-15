@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>填进公众号</title>
+<style>
+  body { margin: 0; background: #E6E0D4; color: #161616; font: 16px/1.6 "PingFang SC", "Hiragino Sans GB", sans-serif; }
+  .card { max-width: 760px; margin: 24px auto; background: #fff; padding: 20px 24px 8px; }
+  .card h1 { font-size: 18px; margin: 0 0 12px; }
+  label { display: block; margin: 14px 0 4px; font-size: 13px; color: #3a342c; }
+  textarea, input { width: 100%; box-sizing: border-box; border: 1px solid #161616; padding: 8px 10px; font: 15px/1.5 "PingFang SC", sans-serif; }
+  .hint { font-size: 13px; color: #3a342c; }
+  #article { max-width: 677px; margin: 24px auto 64px; background: #fff; padding: 8px 16px 28px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>公众号填写单</h1>
+  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。下面白色正文全选复制，贴进正文编辑器。</p>
+  <label>标题</label>
+  <input id="title" readonly value="热门技能的启动成本，差了将近 10 倍">
+  <label>作者</label>
+  <input id="author" readonly value="Hana">
+  <label>摘要（120 字以内）</label>
+  <textarea id="digest" readonly rows="3">Hana 测了 10 类、29 个公开技能。启动最重的 xlsx 是 254 token，最轻的 writing-plans 是 26。16.3 万星的 ponytail，启动只有 39。</textarea>
+</div>
+<section id="article">
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">你装一个技能时，GitHub 星数会先出现。这个技能每次对话要先占掉多少上下文，星数不会告诉你。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Hana 是 skillock 的测评。它扫一组 SKILL.md，把三件事写成一行数字：所有技能的名字和描述加起来是多少启动 token，哪些说明会互相打架，哪些版本钉不能同时成立。名字和描述在启动时就会加载，正文要等这个技能被选中才加载。所以启动数比正文数更值钱。</p>
+<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">6 个技能，启动 152</h2>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">仓库里放了一组故意写坏的示例。Hana 的结果是：</p>
+<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">6 个技能 · 启动 152 token · 正文 7356 token · 5 个错误 · 5 个警告</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">5 个错误来自三件具体的事：技能名不合规范、两个目录抢同一个名字、两个技能把 OpenCode 钉在互相错开的版本上。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">同一组再跑一次自动优化，并告诉它当前 OpenCode 是 2.0.1：</p>
+<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">留下 3 个 · 拿掉 3 个 · 启动 84 token</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">152 降到 84，少了 68，大约少掉 45%。拿掉的是坏名字、重复的那一份，以及版本钉已经对不上 2.0.1 的那一份。原文不动，SKILL.md 不会被改写，也不会被删除。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Hana 自己那份技能单独测是：<strong style="color:#161616;">启动 70 · 正文 158 · 0 错误 · 0 警告</strong>。</p>
+<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">星数高，不代表装进去轻</h2>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">2026 年 10 月 15 日 0 点这一期（UTC 14 日 16:02），榜上是 10 类、29 个公开技能：界面设计、省 token、记忆、规划、审查、测试、调试、研究、文档、安全。同一份正文只留星数最高的那一处，按启动 token 从高到低排。Hana 自己不进榜。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">这一期最重的是文档类的 <strong style="color:#161616;">xlsx，启动 254</strong>。最轻的是规划类的 <strong style="color:#161616;">writing-plans，启动 26</strong>。254 除以 26，将近 10 倍。同在文档类的 docx 是 227，pptx 是 201，三份都来自同一个 18.1 万星的仓库。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">省 token 这一类里，<strong style="color:#161616;">ponytail 有 16.3 万星，启动 39</strong>。界面设计里，<strong style="color:#161616;">impeccable 有 8.1 万星，启动 241</strong>。星数更少的那个，启动大约是 6 倍。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">29.9 万星的 superpowers 里，brainstorming 的启动是 61，writing-plans 是 26。人气最高的仓库，没有交出最重的技能。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">正文也会超。默认激活预算是 5000 token。imagegen-frontend-mobile 的正文是 <strong style="color:#161616;">10796</strong>，imagegen-frontend-web 是 <strong style="color:#161616;">9858</strong>，都超过这条线一倍上下。executing-plans 出自 29.9 万星的仓库，正文 <strong style="color:#161616;">5372</strong>，同样过线。image-to-code 除了正文 9763，还有 <strong style="color:#161616;">1 个清单错误</strong>。</p>
+<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">一条命令就能装</h2>
+<p style="font-size:15px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;">npx skills add quantz8a/skillock -g -y</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">要在自己的目录里出那一行数字，用 Python 版，macOS、Linux、Windows 同一条命令：</p>
+<p style="font-size:15px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;">python3 -m pip install "skillock @ git+https://github.com/quantz8a/skillock.git#subdirectory=python"<br>skillock check</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">榜每 6 小时重测一次：https://quantz8a.github.io/skillock/</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">仓库：https://github.com/quantz8a/skillock</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">token 按预算估算：4 个英文字符算 1 个，每个汉字算 1 个。这不是某一个模型的分词器。Hana 不替你下载技能，也不跑模型。它只回答：这组技能能不能一起装，装进去先付多少上下文。</p>
+</section>
+</body>
+</html>
