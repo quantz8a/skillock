@@ -1,6 +1,12 @@
 # skillock
 
 <p align="center">
+  <a href="https://github.com/quantz8a/skillock"><img src="https://img.shields.io/github/stars/quantz8a/skillock?style=flat&color=2A45F5" alt="GitHub stars"></a>
+  <a href="https://github.com/quantz8a/skillock/blob/main/LICENSE"><img src="https://img.shields.io/github/license/quantz8a/skillock?style=flat&color=E24A2A" alt="License"></a>
+  <img src="https://visitor-badge.laobi.icu/badge?page_id=quantz8a.skillock&left_text=visitors&left_color=161616&right_color=2A45F5" alt="visitors">
+</p>
+
+<p align="center">
   <img src="assets/hana.jpg" alt="Hana" width="280">
 </p>
 
@@ -51,17 +57,21 @@ That example pack is the failure mode already written down in public issue track
 | --- | --- | --- |
 | `spec-name`, `spec-dir`, `spec-description`, `spec-frontmatter` | error | The file breaks the [Agent Skills](https://agentskills.io/specification) manifest rules |
 | `duplicate-name` | error | Two directories claim the same skill name |
-| `pin-conflict` | error | Two skills pin one harness to ranges that do not overlap |
+| `pin-conflict` | error | Two skills pin one harness to ranges that do not overlap (hard conflict-graph edge) |
 | `pin-drift` | error | `--harness name=version` sits outside a skill's pin |
-| `overlap` | warning | Two descriptions are close enough that both may activate |
-| `contradiction` | warning | One body says always/must, the other says never/do not, about the same words |
+| `trigger-overlap` | warning | Two names/descriptions are close enough that both may activate |
+| `instruction-conflict` | warning | Bodies give opposite always/must vs never/do not (EN) or 必须/禁止 (ZH) |
+| `tool-clash` | warning | `allowed-tools` declare opposing families (e.g. shell vs read-only) |
+| `path-conflict` | warning | Bodies give opposite path intents (commit / force-push / lock) |
 | `body-budget` | warning | One skill's body exceeds the activation budget (default 5000 tokens) |
 | `startup-budget` | warning | The sum of every name and description exceeds the startup budget (default 4000) |
 | `lock-drift`, `lock-new`, `lock-removed` | warning | The tree no longer matches `SKILLOCK.toml` |
 
+The first report line also prints the conflict graph: `N conflicts · hard H · soft S`. JSON reports include a `graph` object.
+
 Pins are read from `compatibility` (`opencode >= 2`, `Claude Code >= 2.1.296`, a bare `openclaw 2026.9.8`) and from metadata keys named after the product (`skillock.opencode = ">=2,<3"`). A bare version matches that prefix and excludes newer components, which is the drift caveman users keep filing.
 
-Token counts are a budget: four ASCII characters per token, one token per non-ASCII character. They are not a model tokenizer. The startup number matters more than the body number, because agents load every `name` and `description` up front and load a body only when that skill activates.
+Token counts default to a budget: four ASCII characters per token, one token per non-ASCII character. Pass `--tokenizer cl100k` (needs `pip install 'skillock[tokens]'`) for tiktoken counts. The leaderboard stays on `budget` unless you pass the flag. The startup number matters more than the body number, because agents load every `name` and `description` up front and load a body only when that skill activates.
 
 ## Lockfile
 
@@ -79,7 +89,37 @@ With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.cla
 PYTHONPATH=python python3 -m skillock optimize examples --harness opencode=2.0.1
 ```
 
-On that example pack the plan is `keep 3 · drop 3 · startup 84 tokens`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml`.
+`optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml`.
+
+## CI gate
+
+Reusable composite action for other repos:
+
+```yaml
+- uses: quantz8a/skillock/.github/actions/skillock-check@main
+  with:
+    paths: skills
+    harness: opencode=2.0.1
+    strict: "true"
+```
+
+This repository runs the same action on `./skills`, plus `skillock check` / `optimize` on `examples`.
+
+## Install hooks
+
+```
+skillock hook install
+```
+
+Writes a git `pre-commit` that runs `skillock check --strict` when `SKILL.md` files change. `skillock hook uninstall` removes it.
+
+After `npx skills add …`:
+
+```
+./scripts/post-skills-add.sh --harness opencode=2.0.1
+```
+
+That runs `skillock check --user --lock`.
 
 ## 测评
 

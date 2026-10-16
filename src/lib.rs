@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 mod discover;
 mod frontmatter;
+mod graph;
 mod pins;
 mod sha256;
 
@@ -48,6 +49,7 @@ pub struct LoadedSkill {
     pub description: String,
     pub compatibility: Option<String>,
     pub metadata: BTreeMap<String, String>,
+    pub allowed_tools: Vec<String>,
     pub body: String,
     pub sha256: String,
     pub parse_errors: Vec<String>,
@@ -69,6 +71,7 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub startup_tokens: usize,
     pub body_tokens: usize,
+    pub graph: graph::Graph,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +130,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
                 description: String::new(),
                 compatibility: None,
                 metadata: BTreeMap::new(),
+                allowed_tools: Vec::new(),
                 body: String::new(),
                 sha256: String::new(),
                 parse_errors: vec![format!("unreadable: {err}")],
@@ -144,6 +148,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
                 description: String::new(),
                 compatibility: None,
                 metadata: BTreeMap::new(),
+                allowed_tools: Vec::new(),
                 body: String::new(),
                 sha256: sha,
                 parse_errors: vec!["file is not UTF-8".into()],
@@ -158,6 +163,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
             description: doc.description.unwrap_or_default(),
             compatibility: doc.compatibility,
             metadata: doc.metadata,
+            allowed_tools: doc.allowed_tools,
             body: doc.body,
             sha256: sha,
             parse_errors: doc.errors,
@@ -169,6 +175,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
             description: String::new(),
             compatibility: None,
             metadata: BTreeMap::new(),
+            allowed_tools: Vec::new(),
             body: String::new(),
             sha256: sha,
             parse_errors: vec![err],
@@ -235,9 +242,19 @@ pub fn analyze(skills: &[LoadedSkill], opts: &Options) -> Report {
     }
 
     duplicate_names(skills, &mut findings);
-    pin_findings(skills, opts, &mut findings);
-    overlap_findings(skills, &mut findings);
-    contradiction_findings(skills, &mut findings);
+    let pin_pairs = pin_findings(skills, opts, &mut findings);
+    let conflict_graph = graph::build_graph(skills, &pin_pairs);
+    for edge in &conflict_graph.edges {
+        findings.push(Finding {
+            level: if edge.hard {
+                Level::Error
+            } else {
+                Level::Warning
+            },
+            code: edge.kind,
+            message: edge.reason.clone(),
+        });
+    }
 
     findings.sort_by(|a, b| {
         a.level
@@ -252,6 +269,7 @@ pub fn analyze(skills: &[LoadedSkill], opts: &Options) -> Report {
         findings,
         startup_tokens,
         body_tokens,
+        graph: conflict_graph,
     }
 }
 
@@ -263,10 +281,13 @@ pub fn render(report: &Report) -> String {
         .count();
     let warnings = report.findings.len() - errors;
     let mut out = format!(
-        "{} skills · startup {} tokens · bodies {} tokens · {errors} errors · {warnings} warnings\n",
+        "{} skills · startup {} tokens · bodies {} tokens · {errors} errors · {warnings} warnings · {} conflicts · hard {} · soft {}\n",
         report.skills.len(),
         report.startup_tokens,
-        report.body_tokens
+        report.body_tokens,
+        report.graph.edges.len(),
+        report.graph.hard_count(),
+        report.graph.soft_count()
     );
     if !report.skills.is_empty() {
         out.push_str("\nlargest bodies\n");
@@ -324,7 +345,27 @@ pub fn to_json(report: &Report) -> String {
             escape_json(&finding.message)
         ));
     }
-    out.push_str("\n  ]\n}\n");
+    out.push_str("\n  ],\n  \"graph\": {\n");
+    out.push_str(&format!(
+        "    \"hard\": {},\n    \"soft\": {},\n    \"edges\": [\n",
+        report.graph.hard_count(),
+        report.graph.soft_count()
+    ));
+    for (i, edge) in report.graph.edges.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!(
+            "      {{\"id\": \"{}\", \"kind\": \"{}\", \"hard\": {}, \"left\": {}, \"right\": {}, \"reason\": \"{}\"}}",
+            escape_json(&edge.id),
+            edge.kind,
+            if edge.hard { "true" } else { "false" },
+            edge.left,
+            edge.right,
+            escape_json(&edge.reason)
+        ));
+    }
+    out.push_str("\n    ]\n  }\n}\n");
     out
 }
 
@@ -521,15 +562,20 @@ fn duplicate_names(skills: &[LoadedSkill], findings: &mut Vec<Finding>) {
     }
 }
 
-fn pin_findings(skills: &[LoadedSkill], opts: &Options, findings: &mut Vec<Finding>) {
+fn pin_findings(
+    skills: &[LoadedSkill],
+    opts: &Options,
+    findings: &mut Vec<Finding>,
+) -> Vec<(usize, usize, String)> {
     struct OwnedPin {
         skill: String,
+        skill_index: usize,
         product: String,
         range: pins::Range,
         raw: String,
     }
     let mut owned = Vec::new();
-    for skill in skills {
+    for (skill_index, skill) in skills.iter().enumerate() {
         let mut collected = Vec::new();
         if let Some(compat) = &skill.compatibility {
             collected.extend(pins::pins_from_text(compat));
@@ -552,6 +598,7 @@ fn pin_findings(skills: &[LoadedSkill], opts: &Options, findings: &mut Vec<Findi
                         pin.product.clone(),
                         OwnedPin {
                             skill: label,
+                            skill_index,
                             product: pin.product,
                             range: pin.range,
                             raw: pin.raw,
@@ -577,6 +624,7 @@ fn pin_findings(skills: &[LoadedSkill], opts: &Options, findings: &mut Vec<Findi
         owned.extend(by_product.into_values());
     }
 
+    let mut pairs = Vec::new();
     let mut by_product: BTreeMap<String, Vec<&OwnedPin>> = BTreeMap::new();
     for pin in &owned {
         by_product.entry(pin.product.clone()).or_default().push(pin);
@@ -585,14 +633,14 @@ fn pin_findings(skills: &[LoadedSkill], opts: &Options, findings: &mut Vec<Findi
         for i in 0..group.len() {
             for j in (i + 1)..group.len() {
                 if !pins::ranges_overlap(&group[i].range, &group[j].range) {
-                    findings.push(Finding {
-                        level: Level::Error,
-                        code: "pin-conflict",
-                        message: format!(
+                    pairs.push((
+                        group[i].skill_index,
+                        group[j].skill_index,
+                        format!(
                             "{product} pins do not overlap: {} wants {}, {} wants {}",
                             group[i].skill, group[i].raw, group[j].skill, group[j].raw
                         ),
-                    });
+                    ));
                 }
             }
         }
@@ -611,122 +659,10 @@ fn pin_findings(skills: &[LoadedSkill], opts: &Options, findings: &mut Vec<Findi
             }
         }
     }
+    pairs
 }
 
-fn overlap_findings(skills: &[LoadedSkill], findings: &mut Vec<Finding>) {
-    let words: Vec<Vec<String>> = skills
-        .iter()
-        .map(|s| content_words(&s.description))
-        .collect();
-    for i in 0..skills.len() {
-        for j in (i + 1)..skills.len() {
-            if words[i].len() < 6 || words[j].len() < 6 {
-                continue;
-            }
-            let (score, shared) = jaccard(&words[i], &words[j]);
-            if shared.len() >= 4 && score >= 0.5 {
-                let (left, right) = pair_label(&skills[i], &skills[j]);
-                findings.push(Finding {
-                    level: Level::Warning,
-                    code: "overlap",
-                    message: format!(
-                        "{left} and {right} may activate on the same request (shared: {})",
-                        shared.into_iter().take(8).collect::<Vec<_>>().join(", ")
-                    ),
-                });
-            }
-        }
-    }
-}
-
-fn contradiction_findings(skills: &[LoadedSkill], findings: &mut Vec<Finding>) {
-    struct Line {
-        skill: usize,
-        polarity: Polarity,
-        words: Vec<String>,
-        text: String,
-    }
-    let mut lines = Vec::new();
-    for (index, skill) in skills.iter().enumerate() {
-        for sentence in sentences(&skill.body) {
-            let Some(polarity) = polarity(sentence) else {
-                continue;
-            };
-            let words = content_words(sentence);
-            if words.len() < 3 {
-                continue;
-            }
-            lines.push(Line {
-                skill: index,
-                polarity,
-                words,
-                text: sentence.chars().take(120).collect(),
-            });
-        }
-    }
-    for i in 0..lines.len() {
-        for j in (i + 1)..lines.len() {
-            if lines[i].skill == lines[j].skill || lines[i].polarity == lines[j].polarity {
-                continue;
-            }
-            let (score, shared) = jaccard(&lines[i].words, &lines[j].words);
-            if shared.len() >= 3 && score >= 0.6 {
-                findings.push(Finding {
-                    level: Level::Warning,
-                    code: "contradiction",
-                    message: format!(
-                        "{} says \"{}\", {} says \"{}\"",
-                        skill_label(&skills[lines[i].skill]),
-                        lines[i].text,
-                        skill_label(&skills[lines[j].skill]),
-                        lines[j].text
-                    ),
-                });
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Polarity {
-    Require,
-    Forbid,
-}
-
-fn polarity(sentence: &str) -> Option<Polarity> {
-    let lower = sentence.to_ascii_lowercase();
-    let forbid = lower.contains("must not")
-        || lower.contains("do not")
-        || lower.contains("don't")
-        || lower.contains("never");
-    let require = lower.contains("always") || lower.contains("must");
-    match (require && !lower.contains("must not"), forbid) {
-        (true, true) | (false, false) => None,
-        (true, false) => Some(Polarity::Require),
-        (false, true) => Some(Polarity::Forbid),
-    }
-}
-
-fn sentences(body: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for (i, ch) in body.char_indices() {
-        if matches!(ch, '.' | '!' | '?' | '\n') {
-            let sentence = body[start..i].trim();
-            if !sentence.is_empty() {
-                out.push(sentence);
-            }
-            start = i + ch.len_utf8();
-        }
-    }
-    let tail = body[start..].trim();
-    if !tail.is_empty() {
-        out.push(tail);
-    }
-    out
-}
-
-fn content_words(text: &str) -> Vec<String> {
+pub(crate) fn content_words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut ascii = String::new();
     let flush_ascii = |ascii: &mut String, words: &mut Vec<String>| {
@@ -753,7 +689,7 @@ fn content_words(text: &str) -> Vec<String> {
     words
 }
 
-fn jaccard(a: &[String], b: &[String]) -> (f64, Vec<String>) {
+pub(crate) fn jaccard(a: &[String], b: &[String]) -> (f64, Vec<String>) {
     let left: BTreeSet<&str> = a.iter().map(String::as_str).collect();
     let right: BTreeSet<&str> = b.iter().map(String::as_str).collect();
     let shared: Vec<String> = left
@@ -778,7 +714,7 @@ const STOPWORDS: &[&str] = &[
     "not", "than", "then", "so", "can", "its", "per",
 ];
 
-fn pair_label(left: &LoadedSkill, right: &LoadedSkill) -> (String, String) {
+pub(crate) fn pair_label(left: &LoadedSkill, right: &LoadedSkill) -> (String, String) {
     if !left.name.is_empty() && left.name == right.name {
         (display_path(&left.path), display_path(&right.path))
     } else {
@@ -786,7 +722,7 @@ fn pair_label(left: &LoadedSkill, right: &LoadedSkill) -> (String, String) {
     }
 }
 
-fn skill_label(skill: &LoadedSkill) -> String {
+pub(crate) fn skill_label(skill: &LoadedSkill) -> String {
     if skill.name.is_empty() {
         display_path(&skill.path)
     } else {
@@ -847,6 +783,7 @@ mod tests {
             description: "x".repeat(80),
             compatibility: None,
             metadata: BTreeMap::new(),
+            allowed_tools: Vec::new(),
             body: String::new(),
             sha256: String::new(),
             parse_errors: Vec::new(),

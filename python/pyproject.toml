@@ -9,6 +9,9 @@ description = "Hana — lockfile checks for agent skills. Pure Python, no platfo
 requires-python = ">=3.9"
 license = "MIT"
 
+[project.optional-dependencies]
+tokens = ["tiktoken>=0.5"]
+
 [project.scripts]
 skillock = "skillock.cli:main"
 

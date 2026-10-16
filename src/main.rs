@@ -200,6 +200,9 @@ Options:
 
 Token estimates use 4 ASCII characters per token and 1 token per
 non-ASCII character. They are a budget, not a model tokenizer.
+Conflict-graph warnings cover trigger-overlap, instruction-conflict,
+tool-clash, and path-conflict. optimize, --tokenizer cl100k, and
+`skillock hook` ship in the Python build.
 "
     );
 }

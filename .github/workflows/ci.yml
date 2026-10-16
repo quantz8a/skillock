@@ -20,3 +20,18 @@ jobs:
         with:
           python-version: "3.9"
       - run: PYTHONPATH=python python3 -m unittest discover -s python/tests -v
+      - name: skillock check examples
+        run: |
+          python3 -m pip install ./python
+          skillock check examples --harness opencode=2.0.1
+          skillock optimize examples --harness opencode=2.0.1
+
+  skillock-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/skillock-check
+        with:
+          paths: skills
+          strict: "true"
+          tokenizer: budget

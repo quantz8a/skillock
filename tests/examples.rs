@@ -32,8 +32,9 @@ fn example_pack_reports_the_gap_the_issue_trackers_describe() {
         "duplicate-name",
         "pin-conflict",
         "pin-drift",
-        "overlap",
-        "contradiction",
+        "trigger-overlap",
+        "instruction-conflict",
+        "path-conflict",
         "body-budget",
     ] {
         assert!(
@@ -42,5 +43,7 @@ fn example_pack_reports_the_gap_the_issue_trackers_describe() {
             skillock::render(&report)
         );
     }
+    assert!(report.graph.hard_count() > 0);
+    assert!(report.graph.soft_count() > 0);
     assert!(report.body_tokens > report.startup_tokens);
 }
