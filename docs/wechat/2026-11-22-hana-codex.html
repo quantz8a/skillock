@@ -12,45 +12,32 @@
   textarea, input { width: 100%; box-sizing: border-box; border: 1px solid #161616; padding: 8px 10px; font: 15px/1.5 "PingFang SC", sans-serif; }
   .hint { font-size: 13px; color: #3a342c; }
   #article { max-width: 677px; margin: 24px auto 64px; background: #fff; padding: 8px 16px 28px; }
+  #article img { width: 100%; height: auto; display: block; margin: 12px 0 20px; }
 </style>
 </head>
 <body>
 <div class="card">
   <h1>公众号填写单</h1>
-  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。下面白色正文全选复制，贴进正文编辑器。摘要 82 字，未超过公众号 120 字上限。</p>
+  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。正文图上传 <code>docs/wechat/cache-hit.png</code>，放在第一段后面。下面白色正文全选复制。摘要 69 字。</p>
   <label>标题</label>
-  <input id="title" readonly value="Codex 装技能之前，先付这一行">
+  <input id="title" readonly value="重排后少重算 22 个启动 token">
   <label>作者</label>
   <input id="author" readonly value="Hana">
   <label>摘要（120 字以内）</label>
-  <textarea id="digest" readonly rows="3">Codex 的技能列表默认只占上下文大约 2%。Hana 测了 29 个热门技能：最重的 xlsx 启动 254，8 个界面技能加起来 1326。装之前先看这一行。</textarea>
+  <textarea id="digest" readonly rows="3">三个技能里只改中间那个，缓存命中从 11/33 变成 33/33。没变的技能留在前面，改过的放到末尾，22 个启动 token 不用重算。</textarea>
 </div>
 <section id="article">
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Codex 每次开口之前，会先把已装技能的名字和描述放进上下文。这份名单默认最多占窗口大约 2%；窗口大小未知时，大约是 8000 个字符。超了，它先缩短描述，再把后面的技能漏掉，并给你一条警告。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">星数不会出现在这张名单里。先付掉的是启动 token。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Hana 扫一组 SKILL.md，把这件事写成一行：名字和描述一共多少启动 token，哪些说明互相打架，哪些版本钉不能同时成立。正文要等这个技能被选中才加载，所以启动数比正文数更值钱。</p>
-<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">6 个技能，152 变成 84</h2>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">仓库里有一组故意写坏的示例。今天重跑的结果是：</p>
-<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">6 个技能 · 启动 152 token · 正文 7356 token · 5 个错误 · 6 个警告</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">错误来自三件事：技能名不合规范、两个目录抢同一个名字、两个技能把 OpenCode 钉在互相错开的版本上。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">告诉 Hana 当前 OpenCode 是 2.0.1，再跑一次自动优化：</p>
-<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">留下 3 个 · 拿掉 3 个 · 启动 84 token</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">152 降到 84，少了 68，大约少掉 45%。拿掉的是坏名字、重复的那一份，以及版本钉已经对不上 2.0.1 的那一份。原文不动，SKILL.md 不会被改写，也不会被删除。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Hana 自己那份技能单独测是：<strong style="color:#161616;">启动 73 · 正文 288 · 0 错误 · 0 警告</strong>。</p>
-<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">8 个界面技能，先吃掉 1326</h2>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">2026 年 10 月 14 日这一期，榜上是 10 类、29 个公开技能。同一份正文只留星数最高的那一处，按启动 token 从高到低排。Hana 自己不进榜。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">最重的是文档类的 <strong style="color:#161616;">xlsx，启动 254</strong>。最轻的是规划类的 <strong style="color:#161616;">writing-plans，启动 26</strong>。254 除以 26，将近 10 倍。同仓库的 docx 是 227，pptx 是 201，三份都来自 18.1 万星的 anthropics/skills。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">只看界面设计这一类，8 个技能的启动加在一起是 <strong style="color:#161616;">1326</strong>。其中 impeccable 8.1 万星、启动 241。省 token 那一类里，ponytail 有 16.3 万星，启动只有 39。星数更高的那个，启动大约是六分之一。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">29.9 万星的 superpowers 里，writing-plans 的启动是 26。人气最高的仓库，没有交出最重的技能。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">正文也会超。默认激活预算是 5000 token。imagegen-frontend-mobile 的正文是 <strong style="color:#161616;">10796</strong>，imagegen-frontend-web 是 <strong style="color:#161616;">9858</strong>。这些数要等技能被选中才进上下文，但启动表在那之前已经付过了。</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Codex 的规则写得很清楚：名单超预算，先砍描述，再漏技能。1326 还没加上路径和别的技能。装之前先看 Hana 那一行，比装完再猜为什么变钝要便宜。</p>
-<h2 style="font-size:18px;font-weight:700;color:#161616;margin:28px 0 8px;padding-left:10px;border-left:4px solid #E24A2A;line-height:1.4;">一条命令</h2>
-<p style="font-size:15px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;">npx skills add quantz8a/skillock -g -y</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">要在自己的目录里出那一行数字：</p>
-<p style="font-size:15px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;">python3 -m pip install "skillock @ git+https://github.com/quantz8a/skillock.git#subdirectory=python"<br>skillock check</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">榜：https://quantz8a.github.io/skillock/</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">仓库：https://github.com/quantz8a/skillock</p>
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">token 按预算估算：4 个英文字符算 1 个，每个汉字算 1 个。这不是某一个模型的分词器。榜上的数字来自 2026-10-14 16:02 UTC 那一期。Hana 不替你下载技能，也不跑模型。它只回答：这组技能能不能一起装，装进 Codex 之前先付多少上下文。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">技能名单是提示词的前缀。KV cache 只在下一个技能和上次是同一段字节时命中。中间有一个技能改过，它后面的 token 全部要重算，哪怕那些技能一个字都没动。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">Hana 这次的更新就是管这件事。<code>skillock layout</code> 读上次的 SKILLOCK.toml，没变的技能按原顺序留在前面，改过的和新的技能放到末尾。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">三个技能 aaa、bbb、ccc，启动一共 33 token，各 11。只改中间的 bbb：</p>
+<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">重排前：命中 11/33。前缀在 bbb 断开，没变的 ccc 跟着失效。</p>
+<p style="font-size:16px;color:#161616;line-height:1.9;margin:16px 0;font-weight:700;">重排后：稳定前缀是 aaa + ccc，22 token。把这个顺序写回 lock，下一次按同一顺序加载，命中 33/33。少重算的就是原来失效的那 22 个启动 token。</p>
+<img src="cache-hit.png" alt="重排前命中 11/33，重排后命中 33/33">
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">原文不动。Hana 不改 SKILL.md，只改名单的顺序。</p>
+<p style="font-size:15px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;">skillock layout --lock</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">check 会在第一行写出 cache hit N/M startup tokens。脏技能还挡在没变的技能前面时，警告码是 cache-order。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">本机 Codex 实际塞进模型的技能说明是 <strong style="color:#161616;">7387 token、23276 字符、185 个技能</strong>。窗口是 100 万时，这只占 0.74%；按未知窗口 8000 字符的备用线，这段已经是 2.9 倍。名单越长，中间断开一次，后面要重算的就越多。重排省下的不是正文，是这段前缀里本来可以接着用的部分。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">同一套工具还能把装不进去的技能拿掉。示例包从启动 <strong style="color:#161616;">152</strong> 收到 <strong style="color:#161616;">84</strong>，少 68，大约 45%。那是另一件事：少装。这篇要说的是，已经装上的技能，顺序对了就不用整段重算。</p>
 </section>
 </body>
 </html>

@@ -72,6 +72,8 @@ pub struct Report {
     pub startup_tokens: usize,
     pub body_tokens: usize,
     pub graph: graph::Graph,
+    pub cache_hit: usize,
+    pub cache_total: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -270,6 +272,8 @@ pub fn analyze(skills: &[LoadedSkill], opts: &Options) -> Report {
         startup_tokens,
         body_tokens,
         graph: conflict_graph,
+        cache_hit: 0,
+        cache_total: 0,
     }
 }
 
@@ -281,7 +285,7 @@ pub fn render(report: &Report) -> String {
         .count();
     let warnings = report.findings.len() - errors;
     let mut out = format!(
-        "{} skills · startup {} tokens · bodies {} tokens · {errors} errors · {warnings} warnings · {} conflicts · hard {} · soft {}\n",
+        "{} skills · startup {} tokens · bodies {} tokens · {errors} errors · {warnings} warnings · {} conflicts · hard {} · soft {}",
         report.skills.len(),
         report.startup_tokens,
         report.body_tokens,
@@ -289,6 +293,13 @@ pub fn render(report: &Report) -> String {
         report.graph.hard_count(),
         report.graph.soft_count()
     );
+    if report.cache_total > 0 {
+        out.push_str(&format!(
+            " · cache hit {}/{} startup tokens",
+            report.cache_hit, report.cache_total
+        ));
+    }
+    out.push('\n');
     if !report.skills.is_empty() {
         out.push_str("\nlargest bodies\n");
         for skill in report.skills.iter().take(5) {
@@ -428,6 +439,69 @@ pub fn read_lock(path: &Path) -> std::io::Result<Vec<LockEntry>> {
     }
     flush(&mut entries, &mut name, &mut rel, &mut sha);
     Ok(entries)
+}
+
+#[derive(Clone, Debug)]
+pub struct CachePrefix {
+    pub hit_tokens: usize,
+    pub total_tokens: usize,
+    pub finding: Option<Finding>,
+}
+
+/// Prompt-prefix cache: unchanged skills stay in lock order, dirty ones belong at the end.
+pub fn cache_prefix(cwd: &Path, report: &Report, lock: &[LockEntry]) -> CachePrefix {
+    let total_tokens = report.startup_tokens;
+    if lock.is_empty() {
+        return CachePrefix {
+            hit_tokens: 0,
+            total_tokens,
+            finding: None,
+        };
+    }
+    let by_path: BTreeMap<String, &SkillSummary> = report
+        .skills
+        .iter()
+        .map(|skill| (relative_path(cwd, &skill.path), skill))
+        .collect();
+    let mut hit_tokens = 0usize;
+    let mut break_at = None;
+    for (index, entry) in lock.iter().enumerate() {
+        match by_path.get(&entry.path) {
+            Some(skill) if skill.sha256 == entry.sha256 => hit_tokens += skill.startup_tokens,
+            _ => {
+                break_at = Some(index);
+                break;
+            }
+        }
+    }
+    let finding = break_at.and_then(|break_at| {
+        let stranded = lock[break_at + 1..].iter().find_map(|entry| {
+            by_path.get(&entry.path).and_then(|skill| {
+                if skill.sha256 == entry.sha256 {
+                    Some(skill.name.clone())
+                } else {
+                    None
+                }
+            })
+        })?;
+        let break_name = if lock[break_at].name.is_empty() {
+            lock[break_at].path.clone()
+        } else {
+            lock[break_at].name.clone()
+        };
+        Some(Finding {
+            level: Level::Warning,
+            code: "cache-order",
+            message: format!(
+                "prefix holds {hit_tokens} of {total_tokens} startup tokens; {break_name} breaks the cache before unchanged {stranded}. run `skillock layout`"
+            ),
+        })
+    });
+    CachePrefix {
+        hit_tokens,
+        total_tokens,
+        finding,
+    }
 }
 
 pub fn diff_lock(cwd: &Path, report: &Report, lock: &[LockEntry]) -> Vec<Finding> {
@@ -793,5 +867,40 @@ mod tests {
         opts.startup_budget = 1;
         let report = analyze(std::slice::from_ref(&skill), &opts);
         assert!(report.findings.iter().any(|f| f.code == "startup-budget"));
+    }
+
+    #[test]
+    fn cache_order_warns_when_a_middle_skill_changes() {
+        let cwd = Path::new("/repo");
+        let skills: Vec<LoadedSkill> = ["aaa", "bbb", "ccc"]
+            .into_iter()
+            .map(|name| LoadedSkill {
+                path: cwd.join(name).join(name).join("SKILL.md"),
+                name: name.into(),
+                description: format!("use {name} for a distinct job"),
+                compatibility: None,
+                metadata: BTreeMap::new(),
+                allowed_tools: Vec::new(),
+                body: String::new(),
+                sha256: format!("sha-{name}"),
+                parse_errors: Vec::new(),
+                parse_warnings: Vec::new(),
+            })
+            .collect();
+        let report = analyze(&skills, &Options::default());
+        let mut lock: Vec<LockEntry> = ["aaa", "bbb", "ccc"]
+            .into_iter()
+            .map(|name| LockEntry {
+                name: name.into(),
+                path: format!("{name}/{name}/SKILL.md"),
+                sha256: format!("sha-{name}"),
+            })
+            .collect();
+        lock[1].sha256 = "sha-bbb-edited".into();
+        let cache = cache_prefix(cwd, &report, &lock);
+        let finding = cache.finding.expect("middle edit strands ccc");
+        assert_eq!(finding.code, "cache-order");
+        assert!(finding.message.contains("ccc"), "{}", finding.message);
+        assert!(cache.hit_tokens < cache.total_tokens);
     }
 }

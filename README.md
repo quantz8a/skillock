@@ -66,6 +66,7 @@ That example pack is the failure mode already written down in public issue track
 | `body-budget` | warning | One skill's body exceeds the activation budget (default 5000 tokens) |
 | `startup-budget` | warning | The sum of every name and description exceeds the startup budget (default 4000) |
 | `lock-drift`, `lock-new`, `lock-removed` | warning | The tree no longer matches `SKILLOCK.toml` |
+| `cache-order` | warning | A changed or removed skill sits in front of an unchanged one, so the prompt prefix cannot stay cached |
 
 The first report line also prints the conflict graph: `N conflicts · hard H · soft S`. JSON reports include a `graph` object.
 
@@ -90,6 +91,14 @@ PYTHONPATH=python python3 -m skillock optimize examples --harness opencode=2.0.1
 ```
 
 `optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml`.
+
+## Cache layout
+
+```
+skillock layout examples --lock
+```
+
+The skill list is a prompt prefix. The KV cache hits only while each next skill is the same bytes as last time. `layout` reads `SKILLOCK.toml`, keeps unchanged skills in that order, and moves changed or new skills to the end. The report line is `cache hit N/M startup tokens`. `check` warns with `cache-order` when a dirty skill still sits in front of an unchanged one. `layout --lock` writes that order. `lock` still writes path order.
 
 ## CI gate
 

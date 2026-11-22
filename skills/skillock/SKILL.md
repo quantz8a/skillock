@@ -13,6 +13,8 @@ The first line of the report is the budget and conflict-graph counts. Errors mea
 
 Optional: `skillock optimize --lock` keeps a maximal set that can be installed together and writes `SKILLOCK.toml`. With `--strict-conflicts`, soft conflict edges become hard constraints.
 
+Optional: `skillock layout --lock` puts unchanged skills first and changed skills last so the prompt prefix can stay in the KV cache. A `cache-order` warning means a dirty skill still sits in front of an unchanged one.
+
 Optional: `skillock hook install` installs a git pre-commit that re-runs the check when `SKILL.md` changes. After `npx skills add`, run `scripts/post-skills-add.sh` (or `skillock check --user --lock`).
 
 Write `SKILLOCK.toml` with `skillock lock` after accepting the report. Do not edit that file by hand.

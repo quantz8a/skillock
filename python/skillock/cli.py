@@ -6,9 +6,12 @@ import os
 import sys
 from pathlib import Path
 
+from skillock.cache import cache_prefix, render_layout, slots_from_skills, summaries_in_order
 from skillock.engine import (
     Options,
+    Report,
     Version,
+    _relative,
     analyze,
     canonical_product,
     diff_lock,
@@ -54,7 +57,7 @@ def main(argv=None):
         return 0
     if args and args[0] == "hook":
         return _hook(args[1:])
-    if args and args[0] in ("check", "lock", "optimize"):
+    if args and args[0] in ("check", "lock", "optimize", "layout"):
         command, rest = args[0], args[1:]
     else:
         command, rest = "check", args
@@ -73,6 +76,8 @@ def main(argv=None):
     if command == "optimize":
         cli["read_existing"] = False
         return _optimize(cwd, cli)
+    if command == "layout":
+        return _layout(cwd, cli)
     return _run(cwd, cli)
 
 
@@ -234,6 +239,7 @@ def _run(cwd, cli):
             print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
             return 2
         report.findings.extend(diff_lock(cwd, report, lock))
+        _apply_cache(cwd, report, lock, cli["options"].tokenizer)
     if cli["json"]:
         sys.stdout.write(to_json(report))
     elif not skills:
@@ -252,6 +258,69 @@ def _run(cwd, cli):
     warnings = any(item.level == "warning" for item in report.findings)
     if errors or (cli["strict"] and warnings):
         return 1
+    return 0
+
+
+def _apply_cache(cwd, report, lock, tokenizer):
+    slots = slots_from_skills(report.skills, lambda skill: _relative(cwd, skill.path), tokenizer)
+    status = cache_prefix(slots, lock)
+    report.cache_hit = status.hit_tokens
+    report.cache_total = status.total_tokens
+    if status.finding:
+        report.findings.append(status.finding)
+    report.findings.sort(key=lambda item: (0 if item.level == "error" else 1, item.code, item.message))
+    return status
+
+
+def _layout(cwd, cli):
+    skills = _collect(cwd, cli)
+    if not skills:
+        print("0 skills · no SKILL.md under the scanned paths")
+        return 0
+    lock = []
+    if cli["lockfile"].is_file():
+        try:
+            lock = read_lock(cli["lockfile"])
+        except OSError as err:
+            print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
+            return 2
+    tokenizer = cli["options"].tokenizer
+    slots = slots_from_skills(skills, lambda skill: _relative(cwd, skill.path), tokenizer)
+    status = cache_prefix(slots, lock)
+    if cli["json"]:
+        import json
+
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "cache_hit": status.hit_tokens,
+                    "cache_total": status.total_tokens,
+                    "stable_tokens": status.stable_tokens,
+                    "order": [slot.path for slot in status.ordered],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+    else:
+        sys.stdout.write(render_layout(status))
+    if cli["write"]:
+        summaries = summaries_in_order(status, tokenizer)
+        report = Report(
+            summaries,
+            [],
+            sum(item.startup_tokens for item in summaries),
+            sum(item.body_tokens for item in summaries),
+            tokenizer=tokenizer,
+        )
+        try:
+            write_lock(cli["lockfile"], cwd, report, preserve_order=True)
+        except OSError as err:
+            print(f"skillock: could not write {cli['lockfile']}: {err}", file=sys.stderr)
+            return 2
+        if not cli["json"]:
+            print(f"wrote {cli['lockfile']}", file=sys.stderr)
     return 0
 
 
@@ -318,12 +387,17 @@ Usage:
   skillock check [options] [paths...]
   skillock lock  [options] [paths...]
   skillock optimize [options] [paths...]
+  skillock layout [options] [paths...]
   skillock hook install|uninstall
 
 optimize keeps a maximal set that can be installed together under harness
 pins, startup budget, and (with --strict-conflicts) soft conflict edges.
 It does not edit or delete SKILL.md files. --lock writes the kept set to
 SKILLOCK.toml.
+
+layout keeps unchanged skills in the previous prompt order and moves
+changed or new skills to the end, so the KV cache can reuse the prefix.
+`layout --lock` writes that order. `lock` still writes path order.
 
 hook install writes a git pre-commit that runs `skillock check --strict`
 when SKILL.md files change.
