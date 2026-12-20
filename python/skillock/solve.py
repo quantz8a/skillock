@@ -64,10 +64,7 @@ def solve(skills, options, graph=None):
     if n == 0:
         return _finish([], dropped, options, tokenizer, Plan, _merged_pins, _intersection, _concrete, estimate_tokens)
 
-    if n <= 20:
-        best = _enumerate(candidates, hard_edges, options, tokenizer, _merged_pins, _intersection, estimate_tokens)
-    else:
-        best = _branch_bound(candidates, hard_edges, options, tokenizer, _merged_pins, _intersection, estimate_tokens)
+    best = _branch_bound(candidates, hard_edges, options, tokenizer, _merged_pins, intersect, estimate_tokens)
 
     kept_set = set(best)
     for i, skill in enumerate(candidates):
@@ -155,90 +152,177 @@ def _pin_pairs(skills, pins_from_text, pins_from_metadata, ranges_overlap, inter
     return pairs
 
 
-def _feasible(mask, n, hard_edges, candidates, options, tokenizer, _merged_pins, _intersection, estimate_tokens):
+def _branch_bound(candidates, hard_edges, options, tokenizer, _merged_pins, intersect, estimate_tokens):
+    """Exact branch-and-bound for the lexicographic optimize objectives.
+
+    Objectives: keep as many skills as possible, then spend the fewest startup
+    tokens, then prefer the lexicographically smallest sorted list of skill
+    paths. Each node is pruned with an optimistic count bound (the cheapest
+    compatible remaining skills that fit the budget, capped by a greedy
+    clique cover of their conflict graph), then a token bound and a
+    path-order bound when only a tie is left.
+    """
+    n = len(candidates)
+    tokens = [_token_startup(skill, tokenizer, estimate_tokens) for skill in candidates]
+    pinmaps = [_merged_pins(skill) for skill in candidates]
+
+    # Hard conflicts: solver edges plus duplicate names (keep at most one).
+    conflict = [0] * n
     for a, b, _edge in hard_edges:
-        if (mask & (1 << a)) and (mask & (1 << b)):
-            return False
-    chosen = [i for i in range(n) if mask & (1 << i)]
-    names = {}
-    for i in chosen:
-        name = candidates[i].name
-        if name in names:
-            return False
-        names[name] = i
-    if chosen:
-        pinmaps = [_merged_pins(candidates[i]) for i in chosen]
-        if _intersection(pinmaps) is None:
-            return False
-    startup = sum(_token_startup(candidates[i], tokenizer, estimate_tokens) for i in chosen)
-    if startup > options.startup_budget:
-        return False
-    return True
-
-
-def _enumerate(candidates, hard_edges, options, tokenizer, _merged_pins, _intersection, estimate_tokens):
-    n = len(candidates)
-    best_mask = 0
-    best_key = (-1, 10**18, "")
-    for mask in range(1 << n):
-        if not _feasible(mask, n, hard_edges, candidates, options, tokenizer, _merged_pins, _intersection, estimate_tokens):
+        if a != b:
+            conflict[a] |= 1 << b
+            conflict[b] |= 1 << a
+    by_name = {}
+    for index, skill in enumerate(candidates):
+        by_name.setdefault(skill.name, []).append(index)
+    for group in by_name.values():
+        if len(group) < 2:
             continue
-        chosen = [i for i in range(n) if mask & (1 << i)]
-        count = len(chosen)
-        startup = sum(_token_startup(candidates[i], tokenizer, estimate_tokens) for i in chosen)
-        pathkey = ",".join(sorted(str(candidates[i].path) for i in chosen))
-        key = (-count, startup, pathkey)
-        if key < best_key:
-            best_key = key
-            best_mask = mask
-    return [i for i in range(n) if best_mask & (1 << i)]
+        bits = 0
+        for index in group:
+            bits |= 1 << index
+        for index in group:
+            conflict[index] |= bits ^ (1 << index)
 
+    # Smaller paths get higher bits, so maximizing the lex mask over
+    # equal-size sets picks the lexicographically smallest sorted path list.
+    by_path = sorted(range(n), key=lambda index: str(candidates[index].path))
+    path_rank = [0] * n
+    lex_bit = [0] * n
+    for rank, index in enumerate(by_path):
+        path_rank[index] = rank
+        lex_bit[index] = 1 << (n - 1 - rank)
 
-def _branch_bound(candidates, hard_edges, options, tokenizer, _merged_pins, _intersection, estimate_tokens):
-    order = sorted(
-        range(len(candidates)),
-        key=lambda i: (_token_startup(candidates[i], tokenizer, estimate_tokens), str(candidates[i].path)),
-    )
-    n = len(candidates)
+    # Cheapest first finds a strong incumbent early.
+    order = sorted(range(n), key=lambda index: (tokens[index], path_rank[index]))
+
+    budget = options.startup_budget
+    best_count = -1
+    best_tokens = 0
+    best_lex = -1
     best = []
-    best_key = (-1, 10**18, "")
 
-    def rec(idx, chosen):
-        nonlocal best, best_key
-        if idx == n:
-            mask = 0
-            for i in chosen:
-                mask |= 1 << i
-            if not _feasible(
-                mask, n, hard_edges, candidates, options, tokenizer, _merged_pins, _intersection, estimate_tokens
-            ):
-                return
-            count = len(chosen)
-            startup = sum(_token_startup(candidates[i], tokenizer, estimate_tokens) for i in chosen)
-            pathkey = ",".join(sorted(str(candidates[i].path) for i in chosen))
-            key = (-count, startup, pathkey)
-            if key < best_key:
-                best_key = key
-                best = list(chosen)
+    def clique_cover(mask):
+        """Greedy partition of mask into cliques; any independent set takes at most one per clique."""
+        cliques = 0
+        remaining = mask
+        while remaining:
+            first = remaining & -remaining
+            vertex = first.bit_length() - 1
+            clique = first
+            candidates = conflict[vertex] & remaining
+            while candidates:
+                pick = candidates & -candidates
+                other = pick.bit_length() - 1
+                clique |= pick
+                candidates &= conflict[other]
+            remaining &= ~clique
+            cliques += 1
+        return cliques
+
+    def pin_compatible(index, merged):
+        for product, pin in pinmaps[index].items():
+            current = merged.get(product)
+            if current is not None and intersect(current, pin.range) is None:
+                return False
+        return True
+
+    def merge_pins(index, merged):
+        updated = dict(merged)
+        for product, pin in pinmaps[index].items():
+            current = updated.get(product)
+            if current is None:
+                updated[product] = pin.range
+            else:
+                both = intersect(current, pin.range)
+                if both is None:
+                    return None
+                updated[product] = both
+        return updated
+
+    def search(position, count, spent, chosen_mask, chosen_lex, merged, chosen):
+        nonlocal best_count, best_tokens, best_lex, best
+        if (
+            count > best_count
+            or (
+                count == best_count
+                and (spent < best_tokens or (spent == best_tokens and chosen_lex > best_lex))
+            )
+        ):
+            best_count = count
+            best_tokens = spent
+            best_lex = chosen_lex
+            best = list(chosen)
+
+        if position == n:
             return
-        rec(idx + 1, chosen)
-        i = order[idx]
-        conflict = False
-        for a, b, _ in hard_edges:
-            if (a == i and b in chosen) or (b == i and a in chosen):
-                conflict = True
-                break
-        if not conflict:
-            name = candidates[i].name
-            if any(candidates[j].name == name for j in chosen):
-                conflict = True
-        if not conflict:
-            chosen.append(i)
-            rec(idx + 1, chosen)
-            chosen.pop()
+        left = budget - spent
 
-    rec(0, [])
-    return best
+        free = []
+        free_mask = 0
+        free_conflicts = 0
+        for later in range(position, n):
+            index = order[later]
+            if conflict[index] & chosen_mask:
+                continue
+            if tokens[index] > left:
+                continue
+            if not pin_compatible(index, merged):
+                continue
+            free.append(index)
+            free_mask |= 1 << index
+            free_conflicts |= conflict[index]
+
+        free_tokens = sorted(tokens[index] for index in free)
+        affordable = 0
+        running = 0
+        for cost in free_tokens:
+            if running + cost > left:
+                break
+            running += cost
+            affordable += 1
+        if count + affordable < best_count:
+            return
+        if free_conflicts:
+            upper = count + min(affordable, clique_cover(free_mask))
+        else:
+            upper = count + affordable
+        if upper < best_count:
+            return
+        if upper == best_count:
+            need = best_count - count
+            if need <= 0:
+                return
+            extra = sum(free_tokens[:need])
+            if spent + extra > best_tokens:
+                return
+            if spent + extra == best_tokens:
+                top = sorted(free, key=lambda index: path_rank[index])[:need]
+                optimistic = chosen_lex
+                for index in top:
+                    optimistic |= lex_bit[index]
+                if optimistic <= best_lex:
+                    return
+
+        index = order[position]
+        if not (conflict[index] & chosen_mask) and tokens[index] <= left:
+            updated = merge_pins(index, merged)
+            if updated is not None:
+                chosen.append(index)
+                search(
+                    position + 1,
+                    count + 1,
+                    spent + tokens[index],
+                    chosen_mask | (1 << index),
+                    chosen_lex | lex_bit[index],
+                    updated,
+                    chosen,
+                )
+                chosen.pop()
+        search(position + 1, count, spent, chosen_mask, chosen_lex, merged, chosen)
+
+    search(0, 0, 0, 0, 0, {}, [])
+    return sorted(best)
 
 
 def _drop_reason(index, hard_edges, graph, candidates, options, kept_set, _merged_pins, _fits_harness):
