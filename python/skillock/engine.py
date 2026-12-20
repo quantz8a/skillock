@@ -252,7 +252,15 @@ def pins_from_metadata(metadata):
     return pins
 
 
-def estimate_tokens(text):
+def estimate_tokens(text, tokenizer="budget"):
+    if tokenizer == "budget":
+        return _estimate_budget(text)
+    if tokenizer == "cl100k":
+        return _estimate_cl100k(text)
+    raise ValueError(f"unknown tokenizer `{tokenizer}` (want budget or cl100k)")
+
+
+def _estimate_budget(text):
     tokens = 0
     ascii_run = 0
     for ch in text:
@@ -267,6 +275,17 @@ def estimate_tokens(text):
             ascii_run = 0
             tokens += 1
     return tokens + (ascii_run + 3) // 4
+
+
+def _estimate_cl100k(text):
+    try:
+        import tiktoken
+    except ImportError as err:
+        raise ImportError(
+            "tokenizer cl100k needs tiktoken; install with: pip install 'skillock[tokens]'"
+        ) from err
+    enc = tiktoken.get_encoding("cl100k_base")
+    return len(enc.encode(text))
 
 
 @dataclass
@@ -520,6 +539,7 @@ class Skill:
     sha256: str
     parse_errors: list
     parse_warnings: list
+    allowed_tools: list = field(default_factory=list)
 
 
 @dataclass
@@ -544,6 +564,10 @@ class Report:
     findings: list
     startup_tokens: int
     body_tokens: int
+    graph: object = None
+    tokenizer: str = "budget"
+    cache_hit: int = 0
+    cache_total: int = 0
 
 
 @dataclass
@@ -551,6 +575,8 @@ class Options:
     startup_budget: int = 4000
     body_budget: int = 5000
     harness: dict = field(default_factory=dict)
+    tokenizer: str = "budget"
+    strict_conflicts: bool = False
 
 
 def discover(roots):
@@ -618,16 +644,16 @@ def load_skill(path):
     try:
         data = path.read_bytes()
     except OSError as err:
-        return Skill(path, "", "", None, {}, "", "", [f"unreadable: {err}"], [])
+        return Skill(path, "", "", None, {}, "", "", [f"unreadable: {err}"], [], [])
     digest = hashlib.sha256(data).hexdigest()
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return Skill(path, "", "", None, {}, "", digest, ["file is not UTF-8"], [])
+        return Skill(path, "", "", None, {}, "", digest, ["file is not UTF-8"], [], [])
     try:
         doc = parse_document(text)
     except ValueError as err:
-        return Skill(path, "", "", None, {}, "", digest, [str(err)], [])
+        return Skill(path, "", "", None, {}, "", digest, [str(err)], [], [])
     return Skill(
         path,
         doc.name or "",
@@ -638,6 +664,7 @@ def load_skill(path):
         digest,
         doc.errors,
         doc.warnings,
+        list(doc.allowed_tools),
     )
 
 
@@ -696,38 +723,17 @@ def _jaccard(a, b):
     return score, shared
 
 
-def _polarity(sentence):
-    lower = sentence.lower()
-    forbid = any(phrase in lower for phrase in ("must not", "do not", "don't", "never"))
-    require = ("always" in lower or "must" in lower) and "must not" not in lower
-    if require == forbid:
-        return None
-    return "require" if require else "forbid"
-
-
-def _sentences(body):
-    out = []
-    start = 0
-    for i, ch in enumerate(body):
-        if ch in ".!?\n":
-            sentence = body[start:i].strip()
-            if sentence:
-                out.append(sentence)
-            start = i + 1
-    tail = body[start:].strip()
-    if tail:
-        out.append(tail)
-    return out
-
-
 def analyze(skills, opts):
+    from skillock.graph import build_graph, edges_to_findings
+
+    tokenizer = getattr(opts, "tokenizer", "budget") or "budget"
     findings = []
     summaries = []
     startup_tokens = 0
     body_tokens = 0
     for skill in skills:
-        startup = estimate_tokens(skill.name) + estimate_tokens(skill.description)
-        body = estimate_tokens(skill.body)
+        startup = estimate_tokens(skill.name, tokenizer) + estimate_tokens(skill.description, tokenizer)
+        body = estimate_tokens(skill.body, tokenizer)
         startup_tokens += startup
         body_tokens += body
         summaries.append(Summary(skill.name, skill.path, skill.sha256, startup, body))
@@ -753,12 +759,12 @@ def analyze(skills, opts):
             )
         )
     _duplicates(skills, findings)
-    _pins(skills, opts, findings)
-    _overlap(skills, findings)
-    _contradictions(skills, findings)
+    pin_pairs = _pins(skills, opts, findings)
+    graph = build_graph(skills, _content_words, _jaccard, pin_conflict_pairs=pin_pairs)
+    findings.extend(edges_to_findings(graph, Finding))
     findings.sort(key=lambda item: (0 if item.level == "error" else 1, item.code, item.message))
     summaries.sort(key=lambda item: (-item.body_tokens, _display(item.path)))
-    return Report(summaries, findings, startup_tokens, body_tokens)
+    return Report(summaries, findings, startup_tokens, body_tokens, graph, tokenizer)
 
 
 def _validate(skill, findings):
@@ -813,7 +819,9 @@ def _duplicates(skills, findings):
 
 
 def _pins(skills, opts, findings):
+    """Emit pin-unsatisfiable / pin-drift findings. Return pin-conflict pairs for the graph."""
     owned = []
+    index_of = {id(skill): idx for idx, skill in enumerate(skills)}
     for skill in skills:
         collected = []
         if skill.compatibility:
@@ -826,7 +834,13 @@ def _pins(skills, opts, findings):
                 continue
             prev = by_product.get(pin.product)
             if prev is None:
-                by_product[pin.product] = {"skill": _label(skill), "product": pin.product, "range": pin.range, "raw": pin.raw}
+                by_product[pin.product] = {
+                    "skill": _label(skill),
+                    "skill_index": index_of[id(skill)],
+                    "product": pin.product,
+                    "range": pin.range,
+                    "raw": pin.raw,
+                }
             else:
                 merged = intersect(prev["range"], pin.range)
                 if merged is None:
@@ -841,6 +855,7 @@ def _pins(skills, opts, findings):
                     prev["range"] = merged
                     prev["raw"] = f"{prev['raw']}, {pin.raw}"
         owned.extend(by_product.values())
+    pairs = []
     grouped = {}
     for pin in owned:
         grouped.setdefault(pin["product"], []).append(pin)
@@ -848,13 +863,11 @@ def _pins(skills, opts, findings):
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 if not ranges_overlap(group[i]["range"], group[j]["range"]):
-                    findings.append(
-                        Finding(
-                            "error",
-                            "pin-conflict",
-                            f"{product} pins do not overlap: {group[i]['skill']} wants {group[i]['raw']}, {group[j]['skill']} wants {group[j]['raw']}",
-                        )
+                    reason = (
+                        f"{product} pins do not overlap: {group[i]['skill']} wants {group[i]['raw']}, "
+                        f"{group[j]['skill']} wants {group[j]['raw']}"
                     )
+                    pairs.append((group[i]["skill_index"], group[j]["skill_index"], reason))
         installed = opts.harness.get(product)
         if installed is None:
             continue
@@ -867,64 +880,26 @@ def _pins(skills, opts, findings):
                         f"installed {product} {installed} is outside {pin['skill']} pin {pin['raw']}",
                     )
                 )
-
-
-def _pair_label(left, right):
-    if left.name and left.name == right.name:
-        return _display(left.path), _display(right.path)
-    return _label(left), _label(right)
-
-
-def _overlap(skills, findings):
-    words = [_content_words(skill.description) for skill in skills]
-    for i in range(len(skills)):
-        for j in range(i + 1, len(skills)):
-            if len(words[i]) < 6 or len(words[j]) < 6:
-                continue
-            score, shared = _jaccard(words[i], words[j])
-            if len(shared) >= 4 and score >= 0.5:
-                left, right = _pair_label(skills[i], skills[j])
-                findings.append(
-                    Finding(
-                        "warning",
-                        "overlap",
-                        f"{left} and {right} may activate on the same request (shared: {', '.join(shared[:8])})",
-                    )
-                )
-
-
-def _contradictions(skills, findings):
-    lines = []
-    for index, skill in enumerate(skills):
-        for sentence in _sentences(skill.body):
-            polarity = _polarity(sentence)
-            if polarity is None:
-                continue
-            words = _content_words(sentence)
-            if len(words) < 3:
-                continue
-            lines.append((index, polarity, words, sentence[:120]))
-    for i in range(len(lines)):
-        for j in range(i + 1, len(lines)):
-            if lines[i][0] == lines[j][0] or lines[i][1] == lines[j][1]:
-                continue
-            score, shared = _jaccard(lines[i][2], lines[j][2])
-            if len(shared) >= 3 and score >= 0.6:
-                findings.append(
-                    Finding(
-                        "warning",
-                        "contradiction",
-                        f"{_label(skills[lines[i][0]])} says \"{lines[i][3]}\", {_label(skills[lines[j][0]])} says \"{lines[j][3]}\"",
-                    )
-                )
+    return pairs
 
 
 def render(report):
     errors = sum(1 for item in report.findings if item.level == "error")
     warnings = len(report.findings) - errors
-    lines = [
-        f"{len(report.skills)} skills · startup {report.startup_tokens} tokens · bodies {report.body_tokens} tokens · {errors} errors · {warnings} warnings\n"
-    ]
+    graph = getattr(report, "graph", None)
+    tokenizer = getattr(report, "tokenizer", "budget") or "budget"
+    head = (
+        f"{len(report.skills)} skills · startup {report.startup_tokens} tokens · "
+        f"bodies {report.body_tokens} tokens · {errors} errors · {warnings} warnings"
+    )
+    if graph is not None:
+        head += f" · {len(graph.edges)} conflicts · hard {graph.hard_count} · soft {graph.soft_count}"
+    if tokenizer != "budget":
+        head += f" · tokenizer {tokenizer}"
+    cache_total = getattr(report, "cache_total", 0) or 0
+    if cache_total:
+        head += f" · cache hit {getattr(report, 'cache_hit', 0)}/{cache_total} startup tokens"
+    lines = [head + "\n"]
     if report.skills:
         lines.append("\nlargest bodies\n")
         for skill in report.skills[:5]:
@@ -939,33 +914,56 @@ def render(report):
 def to_json(report):
     import json
 
-    return json.dumps(
-        {
-            "startup_tokens": report.startup_tokens,
-            "body_tokens": report.body_tokens,
-            "skills": [
+    payload = {
+        "startup_tokens": report.startup_tokens,
+        "body_tokens": report.body_tokens,
+        "tokenizer": getattr(report, "tokenizer", "budget") or "budget",
+        "cache_hit": getattr(report, "cache_hit", 0) or 0,
+        "cache_total": getattr(report, "cache_total", 0) or 0,
+        "skills": [
+            {
+                "name": skill.name,
+                "path": _display(skill.path),
+                "sha256": skill.sha256,
+                "startup_tokens": skill.startup_tokens,
+                "body_tokens": skill.body_tokens,
+            }
+            for skill in report.skills
+        ],
+        "findings": [
+            {"level": finding.level, "code": finding.code, "message": finding.message}
+            for finding in report.findings
+        ],
+    }
+    graph = getattr(report, "graph", None)
+    if graph is not None:
+        # Graph edges index skills in discovery order; report.skills is sorted
+        # by body size, so take the nodes recorded by build_graph.
+        nodes = list(graph.nodes)
+        payload["graph"] = {
+            "hard": graph.hard_count,
+            "soft": graph.soft_count,
+            "edges": [
                 {
-                    "name": skill.name,
-                    "path": _display(skill.path),
-                    "sha256": skill.sha256,
-                    "startup_tokens": skill.startup_tokens,
-                    "body_tokens": skill.body_tokens,
+                    "id": edge.id,
+                    "kind": edge.kind,
+                    "hard": edge.hard,
+                    "left": edge.left,
+                    "right": edge.right,
+                    "reason": edge.reason,
                 }
-                for skill in report.skills
+                for edge in graph.edges
             ],
-            "findings": [
-                {"level": finding.level, "code": finding.code, "message": finding.message}
-                for finding in report.findings
-            ],
-        },
-        ensure_ascii=False,
-        indent=2,
-    ) + "\n"
+            "nodes": nodes,
+        }
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def write_lock(path, cwd, report):
+def write_lock(path, cwd, report, preserve_order=False):
     path = Path(path)
-    skills = sorted(report.skills, key=lambda skill: _relative(cwd, skill.path))
+    skills = list(report.skills)
+    if not preserve_order:
+        skills = sorted(skills, key=lambda skill: _relative(cwd, skill.path))
     lines = [
         "# Generated by skillock. Do not edit by hand.",
         "version = 1",
@@ -1060,12 +1058,12 @@ class Plan:
         self.over_body = over_body
 
 
-def _startup_of(skill):
-    return estimate_tokens(skill.name) + estimate_tokens(skill.description)
+def _startup_of(skill, tokenizer="budget"):
+    return estimate_tokens(skill.name, tokenizer) + estimate_tokens(skill.description, tokenizer)
 
 
-def _body_of(skill):
-    return estimate_tokens(skill.body)
+def _body_of(skill, tokenizer="budget"):
+    return estimate_tokens(skill.body, tokenizer)
 
 
 def _merged_pins(skill):
@@ -1157,77 +1155,9 @@ def _spec_reason(skill):
 
 
 def optimize(skills, options):
-    dropped = []
-    kept = []
-    for skill in skills:
-        reason = _spec_reason(skill)
-        if reason is not None:
-            dropped.append(Drop(skill, reason[0], reason[1]))
-            continue
-        pinmap = _merged_pins(skill)
-        if pinmap is None:
-            dropped.append(Drop(skill, "pin-unsatisfiable", "pins inside this skill cannot all hold"))
-            continue
-        if options.harness and not _fits_harness(pinmap, options.harness):
-            outside = []
-            for product, version in sorted(options.harness.items()):
-                pin = pinmap.get(product)
-                if pin is not None and not satisfies(version, pin.range):
-                    outside.append(f"installed {product} {version} is outside {pin.raw}")
-            dropped.append(Drop(skill, "pin-drift", "; ".join(outside)))
-            continue
-        kept.append(skill)
+    from skillock.solve import solve
 
-    while len(kept) > 1:
-        pinmaps = [_merged_pins(skill) for skill in kept]
-        if _intersection(pinmaps) is not None:
-            break
-        ranked = sorted(
-            range(len(kept)),
-            key=lambda index: (-_conflict_count(index, pinmaps), str(kept[index].path)),
-        )
-        index = ranked[0]
-        skill = kept.pop(index)
-        dropped.append(Drop(skill, "pin-conflict", "removed so the remaining harness pins can overlap"))
-
-    by_name = {}
-    for skill in kept:
-        by_name.setdefault(skill.name, []).append(skill)
-    kept = []
-    for name, group in by_name.items():
-        group.sort(key=lambda skill: str(skill.path))
-        kept.append(group[0])
-        for extra in group[1:]:
-            dropped.append(
-                Drop(extra, "duplicate-name", f"kept {group[0].path} for name `{name}`")
-            )
-
-    while len(kept) > 1 and sum(_startup_of(skill) for skill in kept) > options.startup_budget:
-        kept.sort(key=lambda skill: (-_startup_of(skill), str(skill.path)))
-        skill = kept.pop(0)
-        dropped.append(
-            Drop(
-                skill,
-                "startup-budget",
-                f"startup {_startup_of(skill)} tokens, removed to fit {options.startup_budget}",
-            )
-        )
-
-    kept.sort(key=lambda skill: str(skill.path))
-    pinmaps = [_merged_pins(skill) for skill in kept]
-    resolved = _intersection(pinmaps) or {}
-    chosen = {}
-    for product, span in sorted(resolved.items()):
-        installed = options.harness.get(product)
-        version = _concrete(span, installed)
-        if version is not None:
-            chosen[product] = version
-    startup = sum(_startup_of(skill) for skill in kept)
-    body = sum(_body_of(skill) for skill in kept)
-    over_body = [skill for skill in kept if _body_of(skill) > options.body_budget]
-    over_body.sort(key=lambda skill: (-_body_of(skill), str(skill.path)))
-    dropped.sort(key=lambda item: (item.reason, str(item.skill.path)))
-    return Plan(kept, dropped, chosen, startup, body, over_body)
+    return solve(skills, options)
 
 
 def plan_report(plan):

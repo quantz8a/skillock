@@ -1,0 +1,52 @@
+name: skillock-check
+description: Run skillock check as a CI gate for agent skills
+inputs:
+  paths:
+    description: Paths to scan (space-separated). Empty uses skillock defaults.
+    required: false
+    default: ""
+  harness:
+    description: Installed harness versions, e.g. opencode=2.0.1
+    required: false
+    default: ""
+  strict:
+    description: Fail on warnings as well as errors
+    required: false
+    default: "true"
+  tokenizer:
+    description: Token counter (budget or cl100k)
+    required: false
+    default: "budget"
+  install-from:
+    description: Pip install source (./python for this repo, or a PyPI package name)
+    required: false
+    default: "./python"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: Install skillock
+      shell: bash
+      run: python3 -m pip install "${{ inputs.install-from }}"
+    - name: Run skillock check
+      shell: bash
+      run: |
+        set -euo pipefail
+        args=(check)
+        if [ "${{ inputs.strict }}" = "true" ]; then
+          args+=(--strict)
+        fi
+        if [ -n "${{ inputs.harness }}" ]; then
+          args+=(--harness "${{ inputs.harness }}")
+        fi
+        if [ -n "${{ inputs.tokenizer }}" ]; then
+          args+=(--tokenizer "${{ inputs.tokenizer }}")
+        fi
+        # shellcheck disable=SC2086
+        if [ -n "${{ inputs.paths }}" ]; then
+          skillock "${args[@]}" ${{ inputs.paths }}
+        else
+          skillock "${args[@]}"
+        fi

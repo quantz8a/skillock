@@ -22,6 +22,10 @@ sys.path.insert(0, str(ROOT / "python"))
 
 from skillock.engine import Options, analyze, discover, load_skill  # noqa: E402
 
+# Default stays on the budget estimator so the public board is comparable over time.
+# Pass --tokenizer cl100k (needs skillock[tokens]) for tiktoken counts.
+TOKENIZER = "budget"
+
 CATALOG = ROOT / "data" / "catalog.json"
 HISTORY = ROOT / "data" / "history.json"
 BOARD = ROOT / "data" / "board.json"
@@ -279,7 +283,7 @@ def evaluate(repo, meta, auth, dest):
         return None, truncated
     files = discover([dest])
     skills = [load_skill(path) for path in files]
-    report = analyze(skills, Options())
+    report = analyze(skills, Options(tokenizer=TOKENIZER))
     errors = sum(item.level == "error" for item in report.findings)
     warnings = sum(item.level == "warning" for item in report.findings)
     return {
@@ -373,7 +377,7 @@ def category_paths(repo, meta, auth, category, cache):
 
 def evaluate_file(path):
     skill = load_skill(path)
-    report = analyze([skill], Options())
+    report = analyze([skill], Options(tokenizer=TOKENIZER))
     errors = sum(item.level == "error" for item in report.findings)
     warnings = sum(item.level == "warning" for item in report.findings)
     name = skill.name or path.parent.name
@@ -823,6 +827,17 @@ def collect(category, auth, history, root, cache):
 
 
 def main():
+    global TOKENIZER
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        if args[i] == "--tokenizer" and i + 1 < len(args):
+            TOKENIZER = args[i + 1].strip().lower()
+            if TOKENIZER not in ("budget", "cl100k"):
+                raise SystemExit("--tokenizer expects budget or cl100k")
+            i += 2
+            continue
+        raise SystemExit(f"unknown argument {args[i]}")
     auth = token()
     now = datetime.now(timezone.utc).replace(microsecond=0)
     history = load_json(HISTORY, {"points": []})

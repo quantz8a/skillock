@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
+from skillock.cache import cache_prefix, render_layout, slots_from_skills, summaries_in_order
 from skillock.engine import (
     Options,
+    Report,
     Version,
+    _relative,
     analyze,
     canonical_product,
     diff_lock,
     discover,
+    estimate_tokens,
     load_skill,
     local_roots,
     optimize,
@@ -24,13 +29,35 @@ from skillock.engine import (
     write_lock,
 )
 
+HOOK_SCRIPT = """\
+#!/usr/bin/env sh
+# Installed by `skillock hook install`. Runs skillock check --strict on SKILL.md changes.
+set -e
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$ROOT"
+CHANGED=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)SKILL\\.md$' || true)
+WORKTREE=$(git diff --name-only --diff-filter=ACMR | grep -E '(^|/)SKILL\\.md$' || true)
+if [ -z "$CHANGED" ] && [ -z "$WORKTREE" ]; then
+  exit 0
+fi
+if command -v skillock >/dev/null 2>&1; then
+  skillock check --strict "$@"
+elif [ -n "$PYTHONPATH" ]; then
+  python3 -m skillock check --strict "$@"
+else
+  PYTHONPATH="$ROOT/python" python3 -m skillock check --strict "$@"
+fi
+"""
+
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if any(arg in ("-h", "--help", "help") for arg in args):
         print(_HELP)
         return 0
-    if args and args[0] in ("check", "lock", "optimize"):
+    if args and args[0] == "hook":
+        return _hook(args[1:])
+    if args and args[0] in ("check", "lock", "optimize", "layout"):
         command, rest = args[0], args[1:]
     else:
         command, rest = "check", args
@@ -41,11 +68,16 @@ def main(argv=None):
         print(f"skillock: {err}", file=sys.stderr)
         print("run `skillock --help` for usage", file=sys.stderr)
         return 2
+    except ImportError as err:
+        print(f"skillock: {err}", file=sys.stderr)
+        return 2
     if command == "lock":
         cli["write"] = True
     if command == "optimize":
         cli["read_existing"] = False
         return _optimize(cwd, cli)
+    if command == "layout":
+        return _layout(cwd, cli)
     return _run(cwd, cli)
 
 
@@ -65,6 +97,8 @@ def _parse(cwd, args):
         arg = args[i]
         if arg == "--strict":
             cli["strict"] = True
+        elif arg == "--strict-conflicts":
+            cli["options"].strict_conflicts = True
         elif arg == "--json":
             cli["json"] = True
         elif arg == "--lock":
@@ -73,7 +107,7 @@ def _parse(cwd, args):
             cli["read_existing"] = False
         elif arg == "--user":
             cli["user"] = True
-        elif arg in ("--budget", "--body-budget", "--harness", "--lockfile"):
+        elif arg in ("--budget", "--body-budget", "--harness", "--lockfile", "--tokenizer"):
             if i + 1 >= len(args):
                 raise ValueError(f"{arg} needs a value")
             value = args[i + 1]
@@ -84,6 +118,8 @@ def _parse(cwd, args):
                 cli["options"].body_budget = _usize(value, "--body-budget")
             elif arg == "--harness":
                 cli["options"].harness = _harness(value)
+            elif arg == "--tokenizer":
+                cli["options"].tokenizer = _tokenizer(value)
             else:
                 cli["lockfile"] = cwd / value
         elif arg.startswith("-"):
@@ -91,7 +127,17 @@ def _parse(cwd, args):
         else:
             cli["paths"].append(Path(arg))
         i += 1
+    # Fail fast if cl100k is requested but tiktoken is missing.
+    if cli["options"].tokenizer == "cl100k":
+        estimate_tokens("ok", "cl100k")
     return cli
+
+
+def _tokenizer(value):
+    name = value.strip().lower()
+    if name not in ("budget", "cl100k"):
+        raise ValueError("--tokenizer expects budget or cl100k")
+    return name
 
 
 def _usize(value, flag):
@@ -142,6 +188,7 @@ def _optimize(cwd, cli):
                 {
                     "startup_tokens": plan.startup_tokens,
                     "body_tokens": plan.body_tokens,
+                    "tokenizer": cli["options"].tokenizer,
                     "harness": {name: str(version) for name, version in plan.harness.items()},
                     "keep": [_display_skill(skill) for skill in plan.kept],
                     "drop": [
@@ -180,7 +227,11 @@ def _display_skill(skill):
 
 def _run(cwd, cli):
     skills = _collect(cwd, cli)
-    report = analyze(skills, cli["options"])
+    try:
+        report = analyze(skills, cli["options"])
+    except ImportError as err:
+        print(f"skillock: {err}", file=sys.stderr)
+        return 2
     if cli["read_existing"] and cli["lockfile"].is_file():
         try:
             lock = read_lock(cli["lockfile"])
@@ -188,6 +239,7 @@ def _run(cwd, cli):
             print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
             return 2
         report.findings.extend(diff_lock(cwd, report, lock))
+        _apply_cache(cwd, report, lock, cli["options"].tokenizer)
     if cli["json"]:
         sys.stdout.write(to_json(report))
     elif not skills:
@@ -209,6 +261,125 @@ def _run(cwd, cli):
     return 0
 
 
+def _apply_cache(cwd, report, lock, tokenizer):
+    slots = slots_from_skills(report.skills, lambda skill: _relative(cwd, skill.path), tokenizer)
+    status = cache_prefix(slots, lock)
+    report.cache_hit = status.hit_tokens
+    report.cache_total = status.total_tokens
+    if status.finding:
+        report.findings.append(status.finding)
+    report.findings.sort(key=lambda item: (0 if item.level == "error" else 1, item.code, item.message))
+    return status
+
+
+def _layout(cwd, cli):
+    skills = _collect(cwd, cli)
+    if not skills:
+        print("0 skills · no SKILL.md under the scanned paths")
+        return 0
+    lock = []
+    if cli["lockfile"].is_file():
+        try:
+            lock = read_lock(cli["lockfile"])
+        except OSError as err:
+            print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
+            return 2
+    tokenizer = cli["options"].tokenizer
+    slots = slots_from_skills(skills, lambda skill: _relative(cwd, skill.path), tokenizer)
+    status = cache_prefix(slots, lock)
+    if cli["json"]:
+        import json
+
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "cache_hit": status.hit_tokens,
+                    "cache_total": status.total_tokens,
+                    "stable_tokens": status.stable_tokens,
+                    "order": [slot.path for slot in status.ordered],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+    else:
+        sys.stdout.write(render_layout(status))
+    if cli["write"]:
+        summaries = summaries_in_order(status, tokenizer)
+        report = Report(
+            summaries,
+            [],
+            sum(item.startup_tokens for item in summaries),
+            sum(item.body_tokens for item in summaries),
+            tokenizer=tokenizer,
+        )
+        try:
+            write_lock(cli["lockfile"], cwd, report, preserve_order=True)
+        except OSError as err:
+            print(f"skillock: could not write {cli['lockfile']}: {err}", file=sys.stderr)
+            return 2
+        if not cli["json"]:
+            print(f"wrote {cli['lockfile']}", file=sys.stderr)
+    return 0
+
+
+def _hook(args):
+    if not args or args[0] not in ("install", "uninstall"):
+        print("usage: skillock hook install|uninstall", file=sys.stderr)
+        return 2
+    action = args[0]
+    cwd = Path.cwd()
+    git_dir = cwd / ".git"
+    if not git_dir.exists():
+        # walk up
+        root = cwd
+        found = None
+        while True:
+            if (root / ".git").exists():
+                found = root / ".git"
+                break
+            if root.parent == root:
+                break
+            root = root.parent
+        if found is None:
+            print("skillock: not inside a git repository", file=sys.stderr)
+            return 2
+        git_dir = found
+    if git_dir.is_file():
+        # worktree / submodule pointer
+        text = git_dir.read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if line.startswith("gitdir:"):
+                git_dir = (git_dir.parent / line.split(":", 1)[1].strip()).resolve()
+                break
+    hooks = git_dir / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    path = hooks / "pre-commit"
+    marker = "Installed by `skillock hook install`"
+    if action == "uninstall":
+        if path.is_file() and marker in path.read_text(encoding="utf-8", errors="replace"):
+            path.unlink()
+            print(f"removed {path}", file=sys.stderr)
+            return 0
+        print("skillock: no skillock pre-commit hook to remove", file=sys.stderr)
+        return 1
+    if path.is_file():
+        existing = path.read_text(encoding="utf-8", errors="replace")
+        if marker not in existing:
+            print(
+                f"skillock: {path} already exists and was not installed by skillock; "
+                "append the check yourself or remove it first",
+                file=sys.stderr,
+            )
+            print(HOOK_SCRIPT, file=sys.stderr)
+            return 2
+    path.write_text(HOOK_SCRIPT, encoding="utf-8")
+    os.chmod(path, 0o755)
+    print(f"wrote {path}", file=sys.stderr)
+    return 0
+
+
 _HELP = """\
 skillock — lockfile for agent skills
 
@@ -216,13 +387,20 @@ Usage:
   skillock check [options] [paths...]
   skillock lock  [options] [paths...]
   skillock optimize [options] [paths...]
+  skillock layout [options] [paths...]
+  skillock hook install|uninstall
 
-optimize keeps a set that can be installed together. It drops an invalid
-manifest, a duplicate name, a harness pin the installed version misses,
-and, when pins still disagree, the skill that conflicts with the most
-others. If startup tokens are still over --budget, it drops the largest
-names and descriptions. It does not edit or delete SKILL.md files.
---lock writes that kept set to SKILLOCK.toml.
+optimize keeps a maximal set that can be installed together under harness
+pins, startup budget, and (with --strict-conflicts) soft conflict edges.
+It does not edit or delete SKILL.md files. --lock writes the kept set to
+SKILLOCK.toml.
+
+layout keeps unchanged skills in the previous prompt order and moves
+changed or new skills to the end, so the KV cache can reuse the prefix.
+`layout --lock` writes that order. `lock` still writes path order.
+
+hook install writes a git pre-commit that runs `skillock check --strict`
+when SKILL.md files change.
 
 With no paths, skillock scans ./skills, ./examples, and the
 .agents, .claude, and .codex skill directories in the
@@ -234,6 +412,9 @@ Options:
       Installed harness versions. A skill pin that excludes one is an error.
   --budget N            Startup token budget for every name + description (default 4000)
   --body-budget N       Per-skill body budget, loaded on activation (default 5000)
+  --tokenizer budget|cl100k
+                        Token counter (default budget). cl100k needs: pip install 'skillock[tokens]'
+  --strict-conflicts    Treat soft conflict-graph edges as hard when optimizing
   --lock                Write SKILLOCK.toml after check
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
   --no-lock             Do not compare against an existing lockfile
@@ -242,8 +423,6 @@ Options:
   --json                Print the report as JSON
   -h, --help            Show this help
 
-Token estimates use 4 ASCII characters per token and 1 token per
-non-ASCII character. They are a budget, not a model tokenizer.
-
-This is the Python build. It uses the standard library only.
+Default token estimates use 4 ASCII characters per token and 1 token per
+non-ASCII character. Pass --tokenizer cl100k for tiktoken counts.
 """

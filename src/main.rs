@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use skillock::{
-    analyze, canonical_product, diff_lock, discover, load_skill, local_roots, read_lock, render,
-    to_json, user_roots, write_lock, Level, Options, Version,
+    analyze, cache_prefix, canonical_product, diff_lock, discover, load_skill, local_roots,
+    read_lock, render, to_json, user_roots, write_lock, Level, Options, Version,
 };
 
 struct Cli {
@@ -136,7 +136,21 @@ fn run(cwd: &Path, cli: &Cli) -> ExitCode {
     let mut report = analyze(&skills, &cli.options);
     if cli.read_existing && cli.lockfile.is_file() {
         match read_lock(&cli.lockfile) {
-            Ok(lock) => report.findings.extend(diff_lock(cwd, &report, &lock)),
+            Ok(lock) => {
+                report.findings.extend(diff_lock(cwd, &report, &lock));
+                let cache = cache_prefix(cwd, &report, &lock);
+                if let Some(finding) = cache.finding {
+                    report.findings.push(finding);
+                }
+                report.cache_hit = cache.hit_tokens;
+                report.cache_total = cache.total_tokens;
+                report.findings.sort_by(|a, b| {
+                    a.level
+                        .cmp(&b.level)
+                        .then(a.code.cmp(b.code))
+                        .then(a.message.cmp(&b.message))
+                });
+            }
             Err(err) => {
                 eprintln!("skillock: could not read {}: {err}", cli.lockfile.display());
                 return ExitCode::from(2);
@@ -180,6 +194,9 @@ Usage:
   skillock check [options] [paths...]
   skillock lock  [options] [paths...]
 
+`skillock layout` (Python build) moves changed skills to the end of the
+prompt so the KV cache can reuse the unchanged prefix.
+
 With no paths, skillock scans ./skills, ./examples, and the
 .agents, .claude, and .codex skill directories in the
 current project. Add --user to also scan those directories in $HOME.
@@ -200,6 +217,9 @@ Options:
 
 Token estimates use 4 ASCII characters per token and 1 token per
 non-ASCII character. They are a budget, not a model tokenizer.
+Conflict-graph warnings cover trigger-overlap, instruction-conflict,
+tool-clash, and path-conflict. optimize, --tokenizer cl100k, and
+`skillock hook` ship in the Python build.
 "
     );
 }

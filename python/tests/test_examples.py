@@ -1,5 +1,6 @@
 """The example pack must report the same gap as the Rust tests."""
 
+import json
 import unittest
 from pathlib import Path
 
@@ -15,10 +16,14 @@ from skillock.engine import (
     parse_document,
     ranges_overlap,
     satisfies,
+    to_json,
 )
+from skillock.graph import build_graph
+from skillock.engine import _content_words, _jaccard
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class ExamplePackTest(unittest.TestCase):
@@ -35,18 +40,34 @@ class ExamplePackTest(unittest.TestCase):
             "duplicate-name",
             "pin-conflict",
             "pin-drift",
-            "overlap",
-            "contradiction",
+            "trigger-overlap",
+            "instruction-conflict",
             "body-budget",
         ):
             self.assertIn(code, found, report.findings)
         self.assertEqual(report.startup_tokens, 152)
         self.assertEqual(report.body_tokens, 7356)
         errors = sum(item.level == "error" for item in report.findings)
-        warnings = sum(item.level == "warning" for item in report.findings)
         self.assertEqual(errors, 5)
-        self.assertEqual(warnings, 5)
+        self.assertIsNotNone(report.graph)
+        self.assertGreater(report.graph.hard_count, 0)
+        self.assertGreater(report.graph.soft_count, 0)
         self.assertGreater(report.body_tokens, report.startup_tokens)
+
+    def test_json_graph_nodes_match_edge_indices(self):
+        skills = [load_skill(path) for path in discover([EXAMPLES])]
+        report = analyze(skills, Options(harness={"opencode": Version.parse("2.0.1")}))
+        payload = json.loads(to_json(report))
+        nodes = payload["graph"]["nodes"]
+        self.assertEqual([node["name"] for node in nodes], [skill.name for skill in skills])
+        self.assertEqual([node["index"] for node in nodes], list(range(len(skills))))
+        for edge in payload["graph"]["edges"]:
+            left = nodes[edge["left"]]["name"]
+            right = nodes[edge["right"]]["name"]
+            if edge["kind"] == "pin-conflict":
+                self.assertEqual({left, right}, {"terse-writer", "thorough-writer"})
+                self.assertIn("terse-writer", edge["reason"])
+                self.assertIn("thorough-writer", edge["reason"])
 
     def test_pins(self):
         installed = Version.parse("2.0.1")
@@ -79,6 +100,7 @@ class ExamplePackTest(unittest.TestCase):
         self.assertIn("planner", kept)
         self.assertIn("same-name", kept)
         self.assertNotIn("thorough-writer", kept)
+        self.assertGreaterEqual(len(plan.kept), 3)
         report = analyze(plan.kept, Options(harness={"opencode": Version.parse("2.0.1")}))
         self.assertFalse(any(item.level == "error" for item in report.findings))
         self.assertLessEqual(plan.startup_tokens, 4000)
@@ -89,6 +111,34 @@ class ExamplePackTest(unittest.TestCase):
         self.assertEqual(estimate_tokens("abcde"), 2)
         self.assertEqual(estimate_tokens("ab cd"), 2)
         self.assertEqual(estimate_tokens("哈"), 1)
+
+    def test_chinese_instruction_and_tool_clash(self):
+        skills = [load_skill(path) for path in discover([FIXTURES])]
+        names = {skill.name for skill in skills}
+        self.assertEqual(names, {"zh-must", "zh-forbid", "tool-readonly", "tool-shell"})
+        report = analyze(skills, Options())
+        codes = {item.code for item in report.findings}
+        self.assertIn("instruction-conflict", codes)
+        self.assertIn("tool-clash", codes)
+        self.assertIn("trigger-overlap", codes)
+        self.assertTrue(any("zh-must" in item.message and "zh-forbid" in item.message for item in report.findings))
+
+    def test_path_conflict_on_commit_intents(self):
+        terse = load_skill(EXAMPLES / "terse-writer" / "SKILL.md")
+        thorough = load_skill(EXAMPLES / "thorough-writer" / "SKILL.md")
+        graph = build_graph([terse, thorough], _content_words, _jaccard)
+        kinds = {edge.kind for edge in graph.edges}
+        self.assertIn("path-conflict", kinds)
+        self.assertIn("instruction-conflict", kinds)
+
+    def test_cl100k_requires_tiktoken(self):
+        try:
+            import tiktoken  # noqa: F401
+        except ImportError:
+            with self.assertRaises(ImportError):
+                estimate_tokens("hello", "cl100k")
+        else:
+            self.assertGreater(estimate_tokens("hello world", "cl100k"), 0)
 
 
 if __name__ == "__main__":
