@@ -1,6 +1,6 @@
 //! Conflict graph over installed skills.
 
-use crate::{content_words, jaccard, pair_label, skill_label, LoadedSkill};
+use crate::{content_words, display_path, jaccard, pair_label, skill_label, LoadedSkill};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug)]
@@ -27,9 +27,17 @@ impl Edge {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub index: usize,
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
     pub edges: Vec<Edge>,
+    pub nodes: Vec<Node>,
 }
 
 impl Graph {
@@ -77,7 +85,16 @@ pub fn build_graph(skills: &[LoadedSkill], pin_pairs: &[(usize, usize, String)])
             .then(a.id.cmp(&b.id))
             .then(a.reason.cmp(&b.reason))
     });
-    Graph { edges }
+    let nodes = skills
+        .iter()
+        .enumerate()
+        .map(|(index, skill)| Node {
+            index,
+            name: skill.name.clone(),
+            path: display_path(&skill.path),
+        })
+        .collect();
+    Graph { edges, nodes }
 }
 
 fn trigger_overlap(skills: &[LoadedSkill], i: usize, j: usize, add: &mut dyn FnMut(Edge)) {

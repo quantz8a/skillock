@@ -376,6 +376,18 @@ pub fn to_json(report: &Report) -> String {
             escape_json(&edge.reason)
         ));
     }
+    out.push_str("\n    ],\n    \"nodes\": [\n");
+    for (i, node) in report.graph.nodes.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(&format!(
+            "      {{\"index\": {}, \"name\": \"{}\", \"path\": \"{}\"}}",
+            node.index,
+            escape_json(&node.name),
+            escape_json(&node.path)
+        ));
+    }
     out.push_str("\n    ]\n  }\n}\n");
     out
 }
@@ -867,6 +879,44 @@ mod tests {
         opts.startup_budget = 1;
         let report = analyze(std::slice::from_ref(&skill), &opts);
         assert!(report.findings.iter().any(|f| f.code == "startup-budget"));
+    }
+
+    #[test]
+    fn json_graph_nodes_match_edge_indices() {
+        let cwd = Path::new("/repo");
+        let make = |name: &str, compatibility: &str, body: String| LoadedSkill {
+            path: cwd.join(name).join(name).join("SKILL.md"),
+            name: name.into(),
+            description: format!("use {name} for a distinct job"),
+            compatibility: Some(compatibility.into()),
+            metadata: BTreeMap::new(),
+            allowed_tools: Vec::new(),
+            body,
+            sha256: format!("sha-{name}"),
+            parse_errors: Vec::new(),
+            parse_warnings: Vec::new(),
+        };
+        let skills = vec![
+            make("aaa", "opencode >=2", "short".into()),
+            make("bbb", "opencode <2", "a much longer body ".repeat(20)),
+        ];
+        let report = analyze(&skills, &Options::default());
+        assert_eq!(report.skills[0].name, "bbb", "summaries sort by body size");
+        let payload = to_json(&report);
+        let nodes_at = payload.find("\"nodes\": [").expect("graph nodes in json");
+        let nodes = &payload[nodes_at..];
+        let aaa = nodes.find("\"index\": 0, \"name\": \"aaa\"").expect("aaa node");
+        let bbb = nodes.find("\"index\": 1, \"name\": \"bbb\"").expect("bbb node");
+        assert!(aaa < bbb, "nodes keep discovery order: {nodes}");
+        let edge = report
+            .graph
+            .edges
+            .iter()
+            .find(|e| e.kind == "pin-conflict")
+            .expect("pin conflict edge");
+        assert_eq!((edge.left, edge.right), (0, 1));
+        let edges_part = &payload[..nodes_at];
+        assert!(edges_part.contains("\"left\": 0, \"right\": 1"), "{edges_part}");
     }
 
     #[test]
