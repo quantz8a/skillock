@@ -49,6 +49,7 @@ class Edge:
 @dataclass
 class Graph:
     edges: list = field(default_factory=list)
+    nodes: list = field(default_factory=list)
 
     @property
     def hard_count(self):
@@ -118,7 +119,8 @@ def build_graph(skills, content_words, jaccard, pin_conflict_pairs=None):
         add(Edge("pin-conflict", True, i, j, reason))
 
     edges.sort(key=lambda e: (0 if e.hard else 1, e.kind, e.id, e.reason))
-    return Graph(edges)
+    nodes = [_node(skills, index) for index in range(len(skills))]
+    return Graph(edges, nodes)
 
 
 def _trigger_overlap(skills, i, j, content_words, jaccard, add):

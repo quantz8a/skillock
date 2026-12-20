@@ -1,5 +1,6 @@
 """The example pack must report the same gap as the Rust tests."""
 
+import json
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from skillock.engine import (
     parse_document,
     ranges_overlap,
     satisfies,
+    to_json,
 )
 from skillock.graph import build_graph
 from skillock.engine import _content_words, _jaccard
@@ -51,6 +53,21 @@ class ExamplePackTest(unittest.TestCase):
         self.assertGreater(report.graph.hard_count, 0)
         self.assertGreater(report.graph.soft_count, 0)
         self.assertGreater(report.body_tokens, report.startup_tokens)
+
+    def test_json_graph_nodes_match_edge_indices(self):
+        skills = [load_skill(path) for path in discover([EXAMPLES])]
+        report = analyze(skills, Options(harness={"opencode": Version.parse("2.0.1")}))
+        payload = json.loads(to_json(report))
+        nodes = payload["graph"]["nodes"]
+        self.assertEqual([node["name"] for node in nodes], [skill.name for skill in skills])
+        self.assertEqual([node["index"] for node in nodes], list(range(len(skills))))
+        for edge in payload["graph"]["edges"]:
+            left = nodes[edge["left"]]["name"]
+            right = nodes[edge["right"]]["name"]
+            if edge["kind"] == "pin-conflict":
+                self.assertEqual({left, right}, {"terse-writer", "thorough-writer"})
+                self.assertIn("terse-writer", edge["reason"])
+                self.assertIn("thorough-writer", edge["reason"])
 
     def test_pins(self):
         installed = Version.parse("2.0.1")

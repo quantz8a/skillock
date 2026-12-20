@@ -937,11 +937,9 @@ def to_json(report):
     }
     graph = getattr(report, "graph", None)
     if graph is not None:
-        # Rebuild node paths from summaries when full skills are unavailable
-        nodes = [
-            {"index": i, "name": skill.name, "path": _display(skill.path)}
-            for i, skill in enumerate(report.skills)
-        ]
+        # Graph edges index skills in discovery order; report.skills is sorted
+        # by body size, so take the nodes recorded by build_graph.
+        nodes = list(graph.nodes)
         payload["graph"] = {
             "hard": graph.hard_count,
             "soft": graph.soft_count,
