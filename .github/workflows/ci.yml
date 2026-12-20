@@ -22,8 +22,18 @@ jobs:
       - run: PYTHONPATH=python python3 -m unittest discover -s python/tests -v
       - name: skillock check examples
         run: |
+          set -euo pipefail
           python3 -m pip install ./python
+          # examples is an intentionally broken pack: check must report the
+          # errors with exit status 1, while optimize must succeed.
+          set +e
           skillock check examples --harness opencode=2.0.1
+          status=$?
+          set -e
+          if [ "$status" -ne 1 ]; then
+            echo "expected skillock check examples to exit 1, got $status" >&2
+            exit 1
+          fi
           skillock optimize examples --harness opencode=2.0.1
 
   skillock-gate:
