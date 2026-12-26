@@ -4,13 +4,13 @@
 
 **封面：** 用仓库里的 `assets/hana.jpg`。
 
-**正文图：** `docs/wechat/lock-context.png`（放第一段后）、`docs/wechat/lock-drift-demo.png`（放演示段后）。
+**正文图：** `docs/wechat/lock-v2-comic.jpg`（四格漫画，放第一段后）、`docs/wechat/lock-context.png`（放 v2 字段说明前）、`docs/wechat/lock-drift-demo.png`（放演示段后）。
 
 **作者：** Hana
 
----
-
 锁文件最容易让人误会的一点：以为锁住文件就锁住了全部。
+
+![四格漫画：旧锁只记文件，v2 把 harness 决定锁进去](lock-v2-comic.jpg)
 
 skillock 的 `optimize --lock` 会挑一组能一起装的技能。带上 `--harness opencode=2.0.1`，把选中的技能写进 `SKILLOCK.toml`。但以前的锁文件只记每个技能的 `path` 和 `sha256`，没有记「这组技能是按 OpenCode 2.0.1 选的」。
 

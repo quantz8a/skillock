@@ -18,7 +18,7 @@
 <body>
 <div class="card">
   <h1>公众号填写单</h1>
-  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。正文图上传 <code>docs/wechat/lock-context.png</code>（放第一段后）和 <code>docs/wechat/lock-drift-demo.png</code>（放演示段后）。下面白色正文全选复制。摘要 103 字。</p>
+  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。正文图上传 <code>docs/wechat/lock-v2-comic.jpg</code>（四格漫画，放第一段后）、<code>docs/wechat/lock-context.png</code>（放 v2 字段说明前）和 <code>docs/wechat/lock-drift-demo.png</code>（放演示段后）。下面白色正文全选复制。摘要 103 字。</p>
   <label>标题</label>
   <input id="title" readonly value="锁文件不只锁文件：把 opencode 2.0.1 也锁进 SKILLOCK.toml">
   <label>作者</label>
@@ -27,8 +27,8 @@
   <textarea id="digest" readonly rows="3">以前 --harness 只在这一次命令里有效，下一次 check 就忘了。SKILLOCK.toml v2 把 harness、tokenizer 和预算一起锁进去，不带参数也能报出 pin-drift。</textarea>
 </div>
 <section id="article">
-<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">---</p>
 <p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">锁文件最容易让人误会的一点：以为锁住文件就锁住了全部。</p>
+<img src="lock-v2-comic.jpg" alt="四格漫画：旧锁只记文件，v2 把 harness 决定锁进去">
 <p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">skillock 的 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">optimize --lock</code> 会挑一组能一起装的技能。带上 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness opencode=2.0.1</code>，把选中的技能写进 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">SKILLOCK.toml</code>。但以前的锁文件只记每个技能的 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">path</code> 和 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">sha256</code>，没有记「这组技能是按 OpenCode 2.0.1 选的」。</p>
 <p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">第二天 CI 跑 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">skillock check</code>，没人再写一遍 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness opencode=2.0.1</code>。新装进来的技能写着 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">opencode &lt;2</code>，检查结果没有 pin-drift——2.0.1 这个决定被留在了上一次的终端里。</p>
 <p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;"><code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--budget</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--body-budget</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--tokenizer cl100k</code> 也一样。命令行上说过一次，锁文件里没有痕迹。</p>
