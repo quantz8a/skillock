@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>填进公众号</title>
+<style>
+  body { margin: 0; background: #E6E0D4; color: #161616; font: 16px/1.6 "PingFang SC", "Hiragino Sans GB", sans-serif; }
+  .card { max-width: 760px; margin: 24px auto; background: #fff; padding: 20px 24px 8px; }
+  .card h1 { font-size: 18px; margin: 0 0 12px; }
+  label { display: block; margin: 14px 0 4px; font-size: 13px; color: #3a342c; }
+  textarea, input { width: 100%; box-sizing: border-box; border: 1px solid #161616; padding: 8px 10px; font: 15px/1.5 "PingFang SC", sans-serif; }
+  .hint { font-size: 13px; color: #3a342c; }
+  #article { max-width: 677px; margin: 24px auto 64px; background: #fff; padding: 8px 16px 28px; }
+  #article img { width: 100%; height: auto; display: block; margin: 12px 0 20px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>公众号填写单</h1>
+  <p class="hint">标题、作者、摘要填到对应输入框。封面上传 <code>assets/hana.jpg</code>。正文图上传 <code>docs/wechat/lock-context.png</code>（放第一段后）和 <code>docs/wechat/lock-drift-demo.png</code>（放演示段后）。下面白色正文全选复制。摘要 103 字。</p>
+  <label>标题</label>
+  <input id="title" readonly value="锁文件不只锁文件：把 opencode 2.0.1 也锁进 SKILLOCK.toml">
+  <label>作者</label>
+  <input id="author" readonly value="Hana">
+  <label>摘要（120 字以内）</label>
+  <textarea id="digest" readonly rows="3">以前 --harness 只在这一次命令里有效，下一次 check 就忘了。SKILLOCK.toml v2 把 harness、tokenizer 和预算一起锁进去，不带参数也能报出 pin-drift。</textarea>
+</div>
+<section id="article">
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">---</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">锁文件最容易让人误会的一点：以为锁住文件就锁住了全部。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">skillock 的 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">optimize --lock</code> 会挑一组能一起装的技能。带上 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness opencode=2.0.1</code>，把选中的技能写进 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">SKILLOCK.toml</code>。但以前的锁文件只记每个技能的 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">path</code> 和 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">sha256</code>，没有记「这组技能是按 OpenCode 2.0.1 选的」。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">第二天 CI 跑 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">skillock check</code>，没人再写一遍 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness opencode=2.0.1</code>。新装进来的技能写着 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">opencode &lt;2</code>，检查结果没有 pin-drift——2.0.1 这个决定被留在了上一次的终端里。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;"><code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--budget</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--body-budget</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--tokenizer cl100k</code> 也一样。命令行上说过一次，锁文件里没有痕迹。</p>
+<img src="lock-context.png" alt="锁文件 v2：除了文件哈希，还记下 tokenizer、预算和 harness">
+<h2 style="font-size:19px;color:#161616;line-height:1.5;margin:28px 0 12px;font-weight:700;">v2 多写了什么</h2>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">version = 2
+startup_tokens = 22
+body_tokens = 21
+skill_count = 2
+tokenizer = &quot;budget&quot;
+startup_budget = 4000
+body_budget = 5000
+
+[harness]
+opencode = &quot;2.0.1&quot;
+
+[[skills]]
+...</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;"><code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">tokenizer</code>、两个预算和 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">[harness]</code> 都是「这次决定」的一部分。下一次 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">check</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">lock</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">layout</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">optimize</code> 在没带对应参数时，直接沿用锁文件里的值。老版本（version 1）的锁没有这些字段，照样能读，按默认值走。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">优先级只有一条：<strong style="color:#161616;">显式参数 &gt; 锁文件 &gt; 默认值</strong>。<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness</code> 按产品覆盖：只写 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness claude=2.1.299</code> 时，锁里的 opencode 还在。<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--no-lock</code> 则连锁里的设置一起忽略，回到内置默认值，也不比对锁里的哈希。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;"><code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">optimize --lock</code> 还会把求解器解出来的 harness 版本写进 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">[harness]</code>：如果技能钉 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">opencode &gt;=2,&lt;3</code>，又没告诉它本机装的是哪版，锁里就写 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">opencode = &quot;2&quot;</code>。之后不带 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness</code> 的 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">check</code> 会按 2 来查漂移。</p>
+<h2 style="font-size:19px;color:#161616;line-height:1.5;margin:28px 0 12px;font-weight:700;">实际跑一遍</h2>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">两个小技能 aaa、bbb 都不钉版本，先按 OpenCode 2.0.1 生成锁。</p>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">$ skillock optimize . --harness opencode=2.0.1 --lock
+optimize · keep 2 · drop 0 · startup 22 tokens · bodies 21 tokens</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">锁的开头多了一组设置：<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">tokenizer = &quot;budget&quot;</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">startup_budget = 4000</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">body_budget = 5000</code>，以及一张 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">[harness]</code> 表：</p>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">[harness]
+opencode = &quot;2.0.1&quot;</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">然后加一个 ccc，它写着 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">compatibility: opencode &lt;2</code>。这回<strong style="color:#161616;">不带 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--harness</code></strong>：</p>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">$ skillock check .
+error  pin-drift  installed opencode 2.0.1 is outside ccc pin opencode &lt;2
+warning  lock-new  ccc/SKILL.md is not in the lockfile (ccc)
+exit 1</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">同一个目录，加 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">--no-lock</code> 再跑：</p>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">$ skillock check . --no-lock
+3 skills · startup 32 tokens · bodies 30 tokens · 0 errors · 0 warnings · 0 conflicts · hard 0 · soft 0
+exit 0</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">文件一个没动，差别只在 2.0.1 有没有被锁记住。旧版锁文件就是右边：检查「失忆」，漂移看不见。</p>
+<img src="lock-drift-demo.png" alt="带锁检查报出 pin-drift，--no-lock 则 0 errors">
+<h2 style="font-size:19px;color:#161616;line-height:1.5;margin:28px 0 12px;font-weight:700;">这一版是小模型写的</h2>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">设计稿写清楚之后，Python 侧 <code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">engine.py</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">solve.py</code>、<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">cli.py</code> 的实现交给本机运行的小模型 <strong style="color:#161616;">Qwen4-35B-A3B（4-bit，本地 qwen4_server :8000）</strong> 生成；Rust 侧照同一份设计补齐 parity。Hana 修了一处 Python 3.9 的引号语法，再用测试兜底。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">验证结果：Python 19 个单元测试通过，Rust 12 个测试通过（11 个单元 + 1 个集成）；<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">check examples --harness opencode=2.0.1</code> 仍是 5 errors · 6 warnings · 6 conflicts，退出 1；<code style="font-family:ui-monospace,Menlo,monospace;font-size:14px;background:#F4F0E8;padding:1px 4px;border-radius:3px;">optimize examples --harness opencode=2.0.1</code> 仍是 keep 3 · drop 3 · startup 84，退出 0；skillock 自测 1 skills · startup 73 · bodies 397 · 0 errors · 0 warnings。</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">小模型写进真实项目，靠的不是模型多大，而是设计够窄、规则够清楚、每一步都有测试能证伪。锁文件 v2 就是这种改动：三个字段、一张表、一条优先级。</p>
+<h2 style="font-size:19px;color:#161616;line-height:1.5;margin:28px 0 12px;font-weight:700;">一条命令</h2>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">npx skills add quantz8a/skillock -g -y</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">或者从仓库装 Python 版：</p>
+<p style="font-size:14px;color:#161616;line-height:1.7;margin:16px 0;background:#F4F0E8;padding:12px 14px;font-family:ui-monospace,Menlo,monospace;white-space:pre-wrap;">python3 -m pip install &quot;skillock @ git+https://github.com/quantz8a/skillock.git#subdirectory=python&quot;
+skillock check</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">榜每 6 小时重测一次：https://quantz8a.github.io/skillock/</p>
+<p style="font-size:16px;color:#3f3f3f;line-height:1.9;margin:16px 0;">仓库：https://github.com/quantz8a/skillock</p>
+</section>
+</body>
+</html>
