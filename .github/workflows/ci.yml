@@ -45,3 +45,4 @@ jobs:
           paths: skills
           strict: "true"
           tokenizer: budget
+          install-from: ./python

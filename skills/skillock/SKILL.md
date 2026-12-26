@@ -17,4 +17,4 @@ Optional: `skillock layout --lock` puts unchanged skills first and changed skill
 
 Optional: `skillock hook install` installs a git pre-commit that re-runs the check when `SKILL.md` changes. After `npx skills add`, run `scripts/post-skills-add.sh` (or `skillock check --user --lock`).
 
-Write `SKILLOCK.toml` with `skillock lock` after accepting the report. Do not edit that file by hand.
+Write `SKILLOCK.toml` with `skillock lock` after accepting the report. Do not edit that file by hand. The lockfile also stores the tokenizer, budgets, and `[harness]` versions that were in effect; later runs reuse them unless a flag overrides them, and `--no-lock` ignores them.

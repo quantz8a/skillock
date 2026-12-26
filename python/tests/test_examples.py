@@ -3,7 +3,9 @@
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from skillock import engine as engine_module
 from skillock.engine import (
     Options,
     Version,
@@ -14,7 +16,9 @@ from skillock.engine import (
     optimize,
     parse_constraint,
     parse_document,
+    plan_report,
     ranges_overlap,
+    render_plan,
     satisfies,
     to_json,
 )
@@ -130,6 +134,29 @@ class ExamplePackTest(unittest.TestCase):
         kinds = {edge.kind for edge in graph.edges}
         self.assertIn("path-conflict", kinds)
         self.assertIn("instruction-conflict", kinds)
+
+    def test_optimize_plan_uses_the_selected_tokenizer(self):
+        def fake_estimate(text, tokenizer="budget"):
+            return len(text) if tokenizer == "budget" else len(text) * 10
+
+        skills = [load_skill(path) for path in discover([EXAMPLES])]
+        with mock.patch.object(engine_module, "estimate_tokens", fake_estimate):
+            plan = optimize(skills, Options(tokenizer="cl100k"))
+            report = plan_report(plan)
+            rendered = render_plan(plan)
+        rows = {skill.name: skill for skill in report.skills}
+        for skill in plan.kept:
+            startup = (len(skill.name) + len(skill.description)) * 10
+            self.assertEqual(rows[skill.name].startup_tokens, startup)
+            self.assertEqual(rows[skill.name].body_tokens, len(skill.body) * 10)
+            self.assertIn(f"  {startup:6}  {skill.name}  ", rendered)
+        for skill in plan.over_body:
+            self.assertIn(f"  {len(skill.body) * 10:6}  {skill.name}\n", rendered)
+        self.assertEqual(report.tokenizer, "cl100k")
+        self.assertEqual(report.startup_tokens, plan.startup_tokens)
+        self.assertEqual(report.startup_tokens, sum(row.startup_tokens for row in report.skills))
+        self.assertTrue(rendered.startswith("optimize · "))
+        self.assertIn("· tokenizer cl100k", rendered.splitlines()[0])
 
     def test_cl100k_requires_tiktoken(self):
         try:

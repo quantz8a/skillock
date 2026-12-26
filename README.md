@@ -12,7 +12,7 @@
 
 <p align="center"><strong>Hana · 哈娜</strong></p>
 
-**6 skills · startup 152 tokens · bodies 7356 tokens · 5 errors · 5 warnings**
+**6 skills · startup 152 tokens · bodies 7356 tokens · 5 errors · 6 warnings · 6 conflicts · hard 1 · soft 5**
 
 The lockfile for agent skills. `SKILL.md` files never show up in GitHub's dependency graph, so nothing checks whether two skills can be installed together. skillock scans a directory and reports three things:
 
@@ -39,14 +39,14 @@ From a checkout, without installing:
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
 
-The Rust crate in this repository is the same checker. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `optimize` is in the Python build.
+The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `optimize` is in the Python build.
 
 That example pack is the failure mode already written down in public issue trackers: a skill that makes the agent slow, two skills that pin different OpenCode majors, and a pin the installed version has drifted past.
 
 ## What a clean skill looks like
 
 ```
-1 skills · startup 70 tokens · bodies 158 tokens · 0 errors · 0 warnings
+1 skills · startup 73 tokens · bodies 397 tokens · 0 errors · 0 warnings
 ```
 
 `skills/skillock/SKILL.md` is itself a skill. Agents that already load skills can be told to run this check when a new skill is added or a harness is upgraded.
@@ -58,7 +58,7 @@ That example pack is the failure mode already written down in public issue track
 | `spec-name`, `spec-dir`, `spec-description`, `spec-frontmatter` | error | The file breaks the [Agent Skills](https://agentskills.io/specification) manifest rules |
 | `duplicate-name` | error | Two directories claim the same skill name |
 | `pin-conflict` | error | Two skills pin one harness to ranges that do not overlap (hard conflict-graph edge) |
-| `pin-drift` | error | `--harness name=version` sits outside a skill's pin |
+| `pin-drift` | error | `--harness name=version` (or a locked `[harness]` version) sits outside a skill's pin |
 | `trigger-overlap` | warning | Two names/descriptions are close enough that both may activate |
 | `instruction-conflict` | warning | Bodies give opposite always/must vs never/do not (EN) or 必须/禁止 (ZH) |
 | `tool-clash` | warning | `allowed-tools` declare opposing families (e.g. shell vs read-only) |
@@ -80,7 +80,9 @@ Token counts default to a budget: four ASCII characters per token, one token per
 skillock lock examples --harness opencode=2.0.1
 ```
 
-`SKILLOCK.toml` records the path and SHA-256 of each skill. The next `skillock check` warns when a file moves. Exit status is 1 when any error is present. `--strict` does the same for warnings.
+`SKILLOCK.toml` (version 2) records the path and SHA-256 of each skill, and the settings the set was accepted under: `tokenizer`, `startup_budget`, `body_budget`, and a `[harness]` table such as `opencode = "2.0.1"`. The next `skillock check` reuses those values when the matching flag is omitted, so a lock written against `opencode=2.0.1` still reports pin drift without repeating `--harness`. Explicit flags override locked values (per product for `--harness`); `--no-lock` ignores locked settings as well as the drift and cache comparison. Old version 1 lockfiles still read with the built-in defaults.
+
+The next `skillock check` warns when a file moves. Exit status is 1 when any error is present. `--strict` does the same for warnings.
 
 With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, and `.codex` skill directories in the current project. `--user` adds the same directories under `$HOME`. Pass a directory to scan anywhere else, including a local Codex++ install.
 
@@ -90,7 +92,7 @@ With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.cla
 PYTHONPATH=python python3 -m skillock optimize examples --harness opencode=2.0.1
 ```
 
-`optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml`.
+`optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml` and records the harness versions the solver resolved (the installed version when it fits, otherwise the lowest version in the shared pin range) in `[harness]`.
 
 ## Cache layout
 

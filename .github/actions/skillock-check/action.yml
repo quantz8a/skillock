@@ -18,9 +18,9 @@ inputs:
     required: false
     default: "budget"
   install-from:
-    description: Pip install source (./python for this repo, or a PyPI package name)
+    description: Pip install source (defaults to this repo on GitHub; pass ./python inside this repo)
     required: false
-    default: "./python"
+    default: "skillock @ git+https://github.com/quantz8a/skillock.git#subdirectory=python"
 runs:
   using: composite
   steps:

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use skillock::{
     analyze, cache_prefix, canonical_product, diff_lock, discover, load_skill, local_roots,
-    read_lock, render, to_json, user_roots, write_lock, Level, Options, Version,
+    read_lock, read_lock_meta, render, to_json, user_roots, write_lock, Level, Options, Version,
 };
 
 struct Cli {
@@ -19,6 +19,9 @@ struct Cli {
     lockfile: PathBuf,
     options: Options,
     paths: Vec<PathBuf>,
+    explicit_harness: bool,
+    explicit_startup_budget: bool,
+    explicit_body_budget: bool,
 }
 
 fn main() -> ExitCode {
@@ -41,6 +44,27 @@ fn main() -> ExitCode {
             if command == "lock" {
                 cli.write = true;
             }
+            if cli.read_existing && cli.lockfile.is_file() {
+                match read_lock_meta(&cli.lockfile) {
+                    Ok(meta) => {
+                        if !cli.explicit_startup_budget {
+                            cli.options.startup_budget = meta.startup_budget;
+                        }
+                        if !cli.explicit_body_budget {
+                            cli.options.body_budget = meta.body_budget;
+                        }
+                        let mut merged = meta.harness;
+                        for (product, version) in cli.options.harness {
+                            merged.insert(product, version);
+                        }
+                        cli.options.harness = merged;
+                    }
+                    Err(err) => {
+                        eprintln!("skillock: could not read {}: {err}", cli.lockfile.display());
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             run(&cwd, &cli)
         }
         Err(err) => {
@@ -61,6 +85,9 @@ fn parse_args(cwd: &Path, args: &[String]) -> Result<Cli, String> {
         lockfile: cwd.join("SKILLOCK.toml"),
         options: Options::default(),
         paths: Vec::new(),
+        explicit_harness: false,
+        explicit_startup_budget: false,
+        explicit_body_budget: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -78,11 +105,16 @@ fn parse_args(cwd: &Path, args: &[String]) -> Result<Cli, String> {
                 match arg.as_str() {
                     "--budget" => {
                         cli.options.startup_budget = parse_usize(value, "--budget")?;
+                        cli.explicit_startup_budget = true;
                     }
                     "--body-budget" => {
                         cli.options.body_budget = parse_usize(value, "--body-budget")?;
+                        cli.explicit_body_budget = true;
                     }
-                    "--harness" => cli.options.harness = parse_harness(value)?,
+                    "--harness" => {
+                        cli.options.harness = parse_harness(value)?;
+                        cli.explicit_harness = true;
+                    }
                     "--lockfile" => cli.lockfile = cwd.join(value),
                     _ => {}
                 }
@@ -197,6 +229,10 @@ Usage:
 `skillock layout` (Python build) moves changed skills to the end of the
 prompt so the KV cache can reuse the unchanged prefix.
 
+SKILLOCK.toml records harness versions, tokenizer, and budgets alongside
+skill entries. Explicit flags override locked values. --no-lock ignores
+locked settings and drift/cache checks.
+
 With no paths, skillock scans ./skills, ./examples, and the
 .agents, .claude, and .codex skill directories in the
 current project. Add --user to also scan those directories in $HOME.
@@ -209,7 +245,7 @@ Options:
   --body-budget N       Per-skill body budget, loaded on activation (default 5000)
   --lock                Write SKILLOCK.toml after check
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
-  --no-lock             Do not compare against an existing lockfile
+  --no-lock             Ignore the existing lockfile (settings, drift, cache)
   --user                Also scan skill directories in $HOME
   --strict              Exit 1 on warnings as well as errors
   --json                Print the report as JSON

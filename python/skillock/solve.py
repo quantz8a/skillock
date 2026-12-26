@@ -362,4 +362,9 @@ def _finish(kept, dropped, options, tokenizer, Plan, _merged_pins, _intersection
     ]
     over_body.sort(key=lambda skill: (-estimate_tokens(skill.body, tokenizer), str(skill.path)))
     dropped.sort(key=lambda item: (item.reason, str(item.skill.path)))
-    return Plan(kept, dropped, chosen, startup, body, over_body)
+    lock_harness = dict(options.harness)
+    lock_harness.update(chosen)
+    return Plan(kept, dropped, chosen, startup, body, over_body, tokenizer,
+                startup_budget=options.startup_budget,
+                body_budget=options.body_budget,
+                lock_harness=lock_harness)

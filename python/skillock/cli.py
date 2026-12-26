@@ -22,12 +22,14 @@ from skillock.engine import (
     optimize,
     plan_report,
     read_lock,
+    read_lock_meta,
     render,
     render_plan,
     to_json,
     user_roots,
     write_lock,
 )
+
 
 HOOK_SCRIPT = """\
 #!/usr/bin/env sh
@@ -91,6 +93,8 @@ def _parse(cwd, args):
         "lockfile": cwd / "SKILLOCK.toml",
         "options": Options(),
         "paths": [],
+        "explicit": set(),
+        "use_lock": True,
     }
     i = 0
     while i < len(args):
@@ -105,6 +109,7 @@ def _parse(cwd, args):
             cli["write"] = True
         elif arg == "--no-lock":
             cli["read_existing"] = False
+            cli["use_lock"] = False
         elif arg == "--user":
             cli["user"] = True
         elif arg in ("--budget", "--body-budget", "--harness", "--lockfile", "--tokenizer"):
@@ -114,12 +119,16 @@ def _parse(cwd, args):
             i += 1
             if arg == "--budget":
                 cli["options"].startup_budget = _usize(value, "--budget")
+                cli["explicit"].add("startup_budget")
             elif arg == "--body-budget":
                 cli["options"].body_budget = _usize(value, "--body-budget")
+                cli["explicit"].add("body_budget")
             elif arg == "--harness":
                 cli["options"].harness = _harness(value)
+                cli["explicit"].add("harness")
             elif arg == "--tokenizer":
                 cli["options"].tokenizer = _tokenizer(value)
+                cli["explicit"].add("tokenizer")
             else:
                 cli["lockfile"] = cwd / value
         elif arg.startswith("-"):
@@ -174,7 +183,42 @@ def _collect(cwd, cli):
     return [load_skill(path) for path in files]
 
 
+def _apply_lock_defaults(cwd, cli):
+    """Apply lockfile settings as defaults where not explicitly set on CLI."""
+    if not cli["use_lock"]:
+        return
+    lockfile = cli["lockfile"]
+    if not lockfile.is_file():
+        return
+    meta = read_lock_meta(lockfile)
+    explicit = cli["explicit"]
+    options = cli["options"]
+    if "tokenizer" not in explicit:
+        options.tokenizer = meta["tokenizer"]
+    if "startup_budget" not in explicit:
+        options.startup_budget = meta["startup_budget"]
+    if "body_budget" not in explicit:
+        options.body_budget = meta["body_budget"]
+    locked_harness = meta["harness"]
+    if locked_harness:
+        if "harness" in explicit:
+            merged = dict(locked_harness)
+            merged.update(options.harness)
+            options.harness = merged
+        else:
+            options.harness = dict(locked_harness)
+    estimate_tokens("ok", options.tokenizer)
+
+
 def _optimize(cwd, cli):
+    try:
+        _apply_lock_defaults(cwd, cli)
+    except OSError as err:
+        print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
+        return 2
+    except ImportError as err:
+        print(f"skillock: {err}", file=sys.stderr)
+        return 2
     skills = _collect(cwd, cli)
     if not skills:
         print("0 skills · no SKILL.md under the scanned paths")
@@ -226,6 +270,14 @@ def _display_skill(skill):
 
 
 def _run(cwd, cli):
+    try:
+        _apply_lock_defaults(cwd, cli)
+    except OSError as err:
+        print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
+        return 2
+    except ImportError as err:
+        print(f"skillock: {err}", file=sys.stderr)
+        return 2
     skills = _collect(cwd, cli)
     try:
         report = analyze(skills, cli["options"])
@@ -273,6 +325,14 @@ def _apply_cache(cwd, report, lock, tokenizer):
 
 
 def _layout(cwd, cli):
+    try:
+        _apply_lock_defaults(cwd, cli)
+    except OSError as err:
+        print(f"skillock: could not read {cli['lockfile']}: {err}", file=sys.stderr)
+        return 2
+    except ImportError as err:
+        print(f"skillock: {err}", file=sys.stderr)
+        return 2
     skills = _collect(cwd, cli)
     if not skills:
         print("0 skills · no SKILL.md under the scanned paths")
@@ -313,6 +373,9 @@ def _layout(cwd, cli):
             sum(item.startup_tokens for item in summaries),
             sum(item.body_tokens for item in summaries),
             tokenizer=tokenizer,
+            harness=dict(cli["options"].harness),
+            startup_budget=cli["options"].startup_budget,
+            body_budget=cli["options"].body_budget,
         )
         try:
             write_lock(cli["lockfile"], cwd, report, preserve_order=True)
@@ -407,6 +470,10 @@ With no paths, skillock scans ./skills, ./examples, and the
 current project. Add --user to also scan those directories in $HOME.
 If the project has none, the home directories are scanned anyway.
 
+SKILLOCK.toml records harness versions, tokenizer, and budgets alongside
+skill entries. Explicit CLI flags override locked values. --no-lock ignores
+locked settings and drift/cache checks entirely.
+
 Options:
   --harness name=version[,name=version...]
       Installed harness versions. A skill pin that excludes one is an error.
@@ -417,7 +484,7 @@ Options:
   --strict-conflicts    Treat soft conflict-graph edges as hard when optimizing
   --lock                Write SKILLOCK.toml after check
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
-  --no-lock             Do not compare against an existing lockfile
+  --no-lock             Do not compare against an existing lockfile; ignore locked settings too
   --user                Also scan skill directories in $HOME
   --strict              Exit 1 on warnings as well as errors
   --json                Print the report as JSON
