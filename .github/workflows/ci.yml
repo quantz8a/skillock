@@ -20,6 +20,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: PYTHONPATH=python python3 -m unittest discover -s python/tests -v
+      - run: PYTHONPATH=python python3 -m unittest discover -s scripts/tests -v
       - name: skillock check examples
         run: |
           set -euo pipefail

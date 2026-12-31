@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
-from skillock.engine import Options, analyze, discover, load_skill  # noqa: E402
+from skillock.engine import Options, analyze, load_skill  # noqa: E402
 
 # Default stays on the budget estimator so the public board is comparable over time.
 # Pass --tokenizer cl100k (needs skillock[tokens]) for tiktoken counts.
@@ -34,13 +35,27 @@ README = ROOT / "README.md"
 START = "<!-- leaderboard:start -->"
 END = "<!-- leaderboard:end -->"
 MAX_POINTS = 120
-MAX_SKILLS = 200
 PAGE = "https://quantz8a.github.io/skillock/"
 SELF_REPO = "quantz8a/skillock"
 INSTALL = "npx skills add quantz8a/skillock -g -y"
 MIN_STARS = 5000
 MAX_ROWS = 8
 MAX_PER_REPO = 3
+# GitHub search topics used as a shared discovery pool across categories.
+DISCOVERY_QUERIES = (
+    "topic:claude-skills",
+    "topic:agent-skills",
+    "topic:claude-code-skills",
+)
+DISCOVERY_PER_QUERY = 20
+CATALOG_TYPE_TITLES = {"设计": "界面设计"}
+# Repos that publish thousands of generated skills would crowd out hand-written ones.
+MAX_REPO_SKILLS = 2000
+CATEGORY_PATH_LIMIT = 12
+RETRY_ATTEMPTS = 3
+RETRY_BASE_DELAY = 1.0
+RETRY_MAX_DELAY = 30.0
+DOWNLOAD_WORKERS = 8
 CATEGORIES = (
     {
         "title": "界面设计",
@@ -71,7 +86,14 @@ CATEGORIES = (
     },
     {
         "title": "省 token",
-        "dirs": {"caveman", "ponytail"},
+        "dirs": {
+            "caveman",
+            "ponytail",
+            "context-budget",
+            "token-budget-advisor",
+            "strategic-compact",
+            "context-window-management",
+        },
         "prefixes": (),
         "seeds": ("JuliusBrussee/caveman", "DietrichGebert/ponytail"),
         "pure": set(),
@@ -79,16 +101,37 @@ CATEGORIES = (
     },
     {
         "title": "记忆",
-        "dirs": {"mem-search", "mem-setup"},
-        "prefixes": ("mem-",),
+        "dirs": {
+            "mem-search",
+            "mem-setup",
+            "agent-memory",
+            "memory-engineering",
+            "memory-review",
+            "unified-memory",
+            "knowledge-ops",
+        },
+        "prefixes": (),
         "seeds": ("thedotmack/claude-mem",),
         "pure": set(),
         "query": "claude-mem OR mem-search in:name",
     },
     {
         "title": "规划",
-        "dirs": {"writing-plans", "executing-plans", "brainstorming", "make-plan"},
-        "prefixes": (),
+        "dirs": {
+            "writing-plans",
+            "executing-plans",
+            "brainstorming",
+            "make-plan",
+            "planning-with-files",
+            "brainstorm",
+            "idea-refine",
+            "create-prd",
+            "hyperplan",
+            "autoplan",
+            "pm-spec",
+            "rewrite-plan",
+        },
+        "prefixes": ("planning-",),
         "seeds": ("obra/superpowers",),
         "pure": set(),
         "query": "writing-plans OR executing-plans in:name",
@@ -101,6 +144,15 @@ CATEGORIES = (
             "receiving-code-review",
             "conventional-commit-review",
             "pr-review",
+            "code-review-and-quality",
+            "open-code-review",
+            "open-code-review-delegate",
+            "adversarial-reviewer",
+            "design-review",
+            "diff-review",
+            "code-review-excellence",
+            "multi-reviewer-patterns",
+            "architecture-review",
         },
         "prefixes": (),
         "seeds": ("mattpocock/skills", "obra/superpowers"),
@@ -109,7 +161,19 @@ CATEGORIES = (
     },
     {
         "title": "测试",
-        "dirs": {"tdd", "test-driven-development", "webapp-testing"},
+        "dirs": {
+            "tdd",
+            "test-driven-development",
+            "webapp-testing",
+            "tdd-workflow",
+            "e2e-testing",
+            "python-testing-patterns",
+            "javascript-testing-patterns",
+            "api-contract-testing",
+            "k6-load-testing",
+            "browser-testing-with-devtools",
+            "test-value",
+        },
         "prefixes": (),
         "seeds": ("obra/superpowers", "anthropics/skills", "mattpocock/skills"),
         "pure": set(),
@@ -117,7 +181,18 @@ CATEGORIES = (
     },
     {
         "title": "调试",
-        "dirs": {"systematic-debugging", "diagnosing-bugs"},
+        "dirs": {
+            "systematic-debugging",
+            "diagnosing-bugs",
+            "debugging",
+            "debugging-and-error-recovery",
+            "debugging-strategies",
+            "parallel-debugging",
+            "bug-triage",
+            "bug-report",
+            "bug-fix",
+            "agent-introspection-debugging",
+        },
         "prefixes": (),
         "seeds": ("obra/superpowers", "mattpocock/skills"),
         "pure": set(),
@@ -125,15 +200,41 @@ CATEGORIES = (
     },
     {
         "title": "研究",
-        "dirs": {"research", "deep-research"},
-        "prefixes": (),
+        "dirs": {
+            "research",
+            "deep-research",
+            "academic-paper",
+            "academic-paper-reviewer",
+            "academic-pipeline",
+            "sr-screener",
+            "nature-academic-search",
+            "auto-review-loop",
+            "auto-review-loop-llm",
+            "research-ops",
+        },
+        "prefixes": ("academic-", "nature-academic"),
         "seeds": ("mattpocock/skills", "affaan-m/ECC"),
         "pure": set(),
         "query": "deep-research in:name",
     },
     {
         "title": "文档",
-        "dirs": {"pdf", "docx", "pptx", "xlsx", "doc-coauthoring", "article-writing"},
+        "dirs": {
+            "pdf",
+            "docx",
+            "pptx",
+            "xlsx",
+            "doc-coauthoring",
+            "article-writing",
+            "documentation-and-adrs",
+            "docs-governance",
+            "living-docs-governance",
+            "api-documentation",
+            "api-documentation-generator",
+            "md-document",
+            "md-slides",
+            "article-illustrations",
+        },
         "prefixes": (),
         "seeds": ("anthropics/skills",),
         "pure": set(),
@@ -141,14 +242,61 @@ CATEGORIES = (
     },
     {
         "title": "安全",
-        "dirs": {"agent-security-hardening", "security-guardian", "security"},
-        "prefixes": (),
+        "dirs": {
+            "agent-security-hardening",
+            "security-guardian",
+            "security",
+            "security-review",
+            "security-audit",
+            "skill-security-audit",
+            "agent-skill-security-audit",
+            "ai-agent-security",
+            "ai-security-hardening",
+            "api-security",
+            "api-security-best-practices",
+            "secrets-management",
+            "sast-configuration",
+            "threat-modeling",
+            "attack-tree-construction",
+            "pci-compliance",
+            "k8s-security-policies",
+            "django-security",
+            "cloud-security",
+            "ai-security",
+        },
+        "prefixes": ("security-", "agent-security"),
         "seeds": ("affaan-m/ECC",),
         "pure": set(),
         "query": "security-hardening in:name",
     },
 )
 BOARD_TITLES = "、".join(category["title"] for category in CATEGORIES)
+
+
+def catalog_repos(catalog, category):
+    """Curated repos from data/catalog.json that belong to this category."""
+    title = category["title"]
+    repos = []
+    for entry in catalog:
+        if not isinstance(entry, dict):
+            continue
+        repo = entry.get("repo") or ""
+        kind = entry.get("type") or ""
+        if not repo:
+            continue
+        if kind == "综合" or kind == title or CATALOG_TYPE_TITLES.get(kind) == title:
+            repos.append(repo)
+    return repos
+
+
+def discover_pool(auth):
+    """Shared pool of skill repos from GitHub topics, used by every category."""
+    found = []
+    for query in DISCOVERY_QUERIES:
+        for repo in search_repos(auth, query, limit=DISCOVERY_PER_QUERY):
+            if repo not in found:
+                found.append(repo)
+    return found
 
 
 def token():
@@ -162,18 +310,63 @@ def token():
     return out.strip()
 
 
+def _retryable(err):
+    if isinstance(err, urllib.error.HTTPError):
+        if err.code in (429, 500, 502, 503, 504):
+            return True
+        if err.code == 403:
+            headers = err.headers or {}
+            return headers.get("X-RateLimit-Remaining") == "0" or bool(headers.get("Retry-After"))
+        return False
+    return isinstance(err, (urllib.error.URLError, OSError, TimeoutError))
+
+
+def _retry_delay(err):
+    if isinstance(err, urllib.error.HTTPError):
+        headers = err.headers or {}
+        after = headers.get("Retry-After")
+        if after and after.strip().isdigit():
+            return float(after.strip())
+        reset = headers.get("X-RateLimit-Reset")
+        if reset and reset.strip().isdigit():
+            return max(0.0, float(reset.strip()) - time.time())
+    return None
+
+
+def read_url(url, headers, timeout, attempts=RETRY_ATTEMPTS, base_delay=RETRY_BASE_DELAY):
+    """GET a URL, retrying transient network errors and rate limits with backoff."""
+    delay = base_delay
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, TimeoutError) as err:
+            if attempt >= attempts or not _retryable(err):
+                raise
+            wait = _retry_delay(err)
+            if wait is None:
+                wait = delay
+            time.sleep(max(0.0, min(wait, RETRY_MAX_DELAY)))
+            delay = min(delay * 2, RETRY_MAX_DELAY)
+    raise RuntimeError("unreachable")  # pragma: no cover
+
+
 def github_json(url, auth):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "skillock-leaderboard",
-            "X-GitHub-Api-Version": "2022-11-28",
-            **({"Authorization": f"Bearer {auth}"} if auth else {}),
-        },
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode())
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "skillock-leaderboard",
+        "X-GitHub-Api-Version": "2022-11-28",
+        **({"Authorization": f"Bearer {auth}"} if auth else {}),
+    }
+    return json.loads(read_url(url, headers, timeout=60).decode())
+
+
+def error_text(err):
+    if isinstance(err, urllib.error.HTTPError):
+        return f"HTTP {err.code}"
+    reason = getattr(err, "reason", None)
+    return str(reason if reason is not None else err)
 
 
 def fetch_repo(repo, auth):
@@ -181,8 +374,8 @@ def fetch_repo(repo, auth):
         data = github_json(f"https://api.github.com/repos/{repo}", auth)
     except urllib.error.HTTPError as err:
         return {"repo": repo, "error": f"HTTP {err.code}"}
-    except urllib.error.URLError as err:
-        return {"repo": repo, "error": str(err.reason)}
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as err:
+        return {"repo": repo, "error": error_text(err)}
     return {
         "repo": repo,
         "stars": data.get("stargazers_count", 0),
@@ -218,56 +411,11 @@ def download(repo, branch, path, auth):
     quoted = urllib.parse.quote(path, safe="/")
     ref = urllib.parse.quote(branch, safe="")
     url = f"https://raw.githubusercontent.com/{repo}/{ref}/{quoted}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "skillock-leaderboard",
-            **({"Authorization": f"Bearer {auth}"} if auth else {}),
-        },
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return resp.read()
-
-
-def frontmatter_name(raw):
-    text = raw.decode("utf-8", errors="replace")
-    if not text.startswith("---"):
-        return ""
-    lines = text.splitlines()[1:]
-    for line in lines:
-        if line.strip() == "---":
-            break
-        if line.startswith("name:"):
-            return line.split(":", 1)[1].strip().strip("\"'")
-    return ""
-
-
-def materialize(repo, branch, auth, dest):
-    ref = urllib.parse.quote(branch, safe="")
-    tree = github_json(f"https://api.github.com/repos/{repo}/git/trees/{ref}?recursive=1", auth)
-    paths = skill_paths(tree)
-    truncated = bool(tree.get("truncated")) or len(paths) > MAX_SKILLS
-
-    def write_one(path):
-        raw = download(repo, branch, path, auth)
-        relative = path
-        if "/" not in path:
-            name = frontmatter_name(raw) or "skill"
-            relative = f"{name}/SKILL.md"
-        target = dest / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(raw)
-
-    written = 0
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = [pool.submit(write_one, path) for path in paths[:MAX_SKILLS]]
-        for future in as_completed(futures):
-            try:
-                future.result()
-            except urllib.error.URLError:
-                continue
-            written += 1
-    return written, truncated
+    headers = {
+        "User-Agent": "skillock-leaderboard",
+        **({"Authorization": f"Bearer {auth}"} if auth else {}),
+    }
+    return read_url(url, headers, timeout=30)
 
 
 def code_summary(findings):
@@ -275,26 +423,6 @@ def code_summary(findings):
     if not counts:
         return "通过"
     return ", ".join(f"{code} {count}" for code, count in counts.most_common(4))
-
-
-def evaluate(repo, meta, auth, dest):
-    written, truncated = materialize(repo, meta["branch"], auth, dest)
-    if written == 0:
-        return None, truncated
-    files = discover([dest])
-    skills = [load_skill(path) for path in files]
-    report = analyze(skills, Options(tokenizer=TOKENIZER))
-    errors = sum(item.level == "error" for item in report.findings)
-    warnings = sum(item.level == "warning" for item in report.findings)
-    return {
-        "skills": len(report.skills),
-        "startup_tokens": report.startup_tokens,
-        "body_tokens": report.body_tokens,
-        "errors": errors,
-        "warnings": warnings,
-        "codes": code_summary(report.findings),
-        "truncated": truncated,
-    }, truncated
 
 
 def load_json(path, fallback):
@@ -315,24 +443,29 @@ def delta_text(delta):
     return f"{delta:,}"
 
 
+def path_parent(path):
+    parts = path.split("/")
+    return parts[-2] if len(parts) > 1 else ""
+
+
 def matches(path, category):
     parts = path.split("/")
     if not parts or parts[-1] != "SKILL.md" or hidden(parts):
         return False
     if path.startswith("docs/") or "/docs/" in f"/{path}":
         return False
-    parent = parts[-2] if len(parts) > 1 else ""
+    parent = path_parent(path)
     if parent in category["dirs"]:
         return True
     return any(parent.startswith(prefix) for prefix in category["prefixes"])
 
 
-def search_repos(auth, query):
+def search_repos(auth, query, limit=10):
     quoted = urllib.parse.quote(query)
-    url = f"https://api.github.com/search/repositories?q={quoted}&sort=stars&per_page=10"
+    url = f"https://api.github.com/search/repositories?q={quoted}&sort=stars&per_page={limit}"
     try:
         data = github_json(url, auth)
-    except urllib.error.URLError as err:
+    except (urllib.error.URLError, OSError, TimeoutError, ValueError) as err:
         print(f"repo search failed: {err}")
         return []
     found = []
@@ -367,12 +500,27 @@ def cached_skill_paths(repo, meta, auth, cache):
     return cache["paths"][repo]
 
 
-def category_paths(repo, meta, auth, category, cache):
-    paths = []
-    for path in cached_skill_paths(repo, meta, auth, cache):
-        if repo in category["pure"] or matches(path, category):
-            paths.append(path)
-    return paths[:12]
+def select_paths(paths, repo, category):
+    """Pick candidate files, exact directory matches before prefix matches."""
+    pure = repo in category["pure"]
+    exact = []
+    loose = []
+    for path in paths:
+        parts = path.split("/")
+        if not parts or parts[-1] != "SKILL.md":
+            continue
+        if path.startswith("docs/") or "/docs/" in f"/{path}":
+            continue
+        if pure:
+            exact.append(path)
+            continue
+        if not matches(path, category):
+            continue
+        if path_parent(path) in category["dirs"]:
+            exact.append(path)
+        else:
+            loose.append(path)
+    return (exact + loose)[:CATEGORY_PATH_LIMIT]
 
 
 def evaluate_file(path):
@@ -421,7 +569,7 @@ def readme_block(categories, updated):
     parts = [
         "测这些分类："
         + BOARD_TITLES
-        + "。同一份正文只保留星数最高的那一处。排名按启动 token 从高到低，每 6 小时重测一次。安装列是一条命令。skillock 自己不进榜。完整页面：[Hana 测评]("
+        + "。同一份正文或同名技能只保留星数最高的那一处。排名按启动 token 从高到低，每 6 小时重测一次。安装列是一条命令。skillock 自己不进榜。完整页面：[Hana 测评]("
         + PAGE
         + ")。",
         "",
@@ -678,7 +826,7 @@ def html_page(categories, failed, updated):
     <h1>Hana</h1>
     <div class="bar"></div>
     <p class="lede">公开技能按启动 token 排名。数字越大，装进去越占上下文。</p>
-    <p class="meta">{escape(updated)} · 每 6 小时重测 · 同一份正文只留星数最高的一份 · <a href="https://github.com/quantz8a/skillock">skillock 不在榜上</a></p>
+    <p class="meta">{escape(updated)} · 每 6 小时重测 · 同一份正文或同名技能只留星数最高的一份 · <a href="https://github.com/quantz8a/skillock">skillock 不在榜上</a></p>
     <div class="install"><code>{escape(INSTALL)}</code><button type="button" data-cmd="{command}">安装 Hana</button></div>
   </div>
 </header>
@@ -736,20 +884,47 @@ def previous_startup(history, key):
     return points[-1]["startup"].get(key)
 
 
-def candidate_repos(auth, category):
-    names = list(category["seeds"])
-    for name in search_repos(auth, category["query"]):
-        if name not in names:
-            names.append(name)
+def candidate_repos(auth, category, discovered=(), catalog=()):
+    names = []
+
+    def add(repo):
+        if repo and repo not in names:
+            names.append(repo)
+
+    for repo in category["seeds"]:
+        add(repo)
+    for repo in catalog_repos(catalog, category):
+        add(repo)
+    for repo in search_repos(auth, category["query"]):
+        add(repo)
+    for repo in discovered:
+        add(repo)
     return names
 
 
-def collect(category, auth, history, root, cache):
+def fetch_missing(repo, branch, paths, auth, cache):
+    """Download uncached files concurrently; return {path: error} for the failures."""
+    missing = [path for path in paths if (repo, path) not in cache["files"]]
+    errors = {}
+    if not missing:
+        return errors
+    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as pool:
+        jobs = {pool.submit(download, repo, branch, path, auth): path for path in missing}
+        for job in as_completed(jobs):
+            path = jobs[job]
+            try:
+                cache["files"][(repo, path)] = job.result()
+            except Exception as err:  # a single bad file must not abort the whole board
+                errors[path] = err
+    return errors
+
+
+def collect(category, auth, history, root, cache, discovered=(), catalog=()):
     rows = []
     failed = []
     seen_hash = {}
     seeds = set(category["seeds"])
-    for repo in candidate_repos(auth, category):
+    for repo in candidate_repos(auth, category, discovered, catalog):
         print(f"scan {category['title']} {repo}", flush=True)
         meta = cached_meta(repo, auth, cache)
         if "error" in meta:
@@ -760,22 +935,23 @@ def collect(category, auth, history, root, cache):
         if meta["stars"] < MIN_STARS and repo not in seeds:
             continue
         try:
-            paths = category_paths(repo, meta, auth, category, cache)
-        except urllib.error.HTTPError as err:
-            failed.append(f"{repo} (HTTP {err.code})")
+            all_paths = cached_skill_paths(repo, meta, auth, cache)
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError, TimeoutError, ValueError) as err:
+            failed.append(f"{repo} ({error_text(err)})")
             continue
-        except urllib.error.URLError as err:
-            failed.append(f"{repo} ({err.reason})")
+        if len(all_paths) > MAX_REPO_SKILLS:
+            print(f"skip {repo}: {len(all_paths)} skills over the aggregator limit", flush=True)
             continue
+        paths = select_paths(all_paths, repo, category)
+        if not paths:
+            continue
+        errors = fetch_missing(repo, meta["branch"], paths, auth, cache)
         for path in paths:
             key = (repo, path)
-            try:
-                if key not in cache["files"]:
-                    cache["files"][key] = download(repo, meta["branch"], path, auth)
-                raw = cache["files"][key]
-            except urllib.error.URLError:
+            if path in errors:
                 failed.append(f"{repo} {path}")
                 continue
+            raw = cache["files"][key]
             digest = hashlib.sha256(raw).hexdigest()
             current = seen_hash.get(digest)
             if current is not None and current["stars"] >= meta["stars"]:
@@ -814,9 +990,14 @@ def collect(category, auth, history, root, cache):
         current = collapsed.get(key)
         if current is None or _prefer_skill(row, current):
             collapsed[key] = row
+
+    # The same skill name copied into several repos counts once, at its highest-star source.
+    by_name = {}
+    for row in sorted(collapsed.values(), key=lambda item: (-item["stars"], item["repo"], item["path"])):
+        by_name.setdefault(row["name"], row)
     kept = []
     counts = Counter()
-    for row in ranked(list(collapsed.values())):
+    for row in ranked(list(by_name.values())):
         if counts[row["repo"]] >= MAX_PER_REPO:
             continue
         kept.append(row)
@@ -839,6 +1020,10 @@ def main():
             continue
         raise SystemExit(f"unknown argument {args[i]}")
     auth = token()
+    catalog = load_json(CATALOG, [])
+    if not isinstance(catalog, list):
+        catalog = []
+    discovered = discover_pool(auth)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     history = load_json(HISTORY, {"points": []})
     categories = []
@@ -848,7 +1033,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="skillock-board-") as tmp:
         root = Path(tmp)
         for category in CATEGORIES:
-            rows, errors = collect(category, auth, history, root, cache)
+            rows, errors = collect(category, auth, history, root, cache, discovered, catalog)
             categories.append({"title": category["title"], "rows": rows})
             failed.extend(errors)
             for row in rows:
