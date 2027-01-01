@@ -302,6 +302,155 @@ class InvocationFieldTests(unittest.TestCase):
             self.assertNotIn("dsh-ignored", codes, value)
 
 
+class YamlFrontmatterTests(unittest.TestCase):
+    def _findings(self, frontmatter):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alpha.md"
+            path.write_text(frontmatter, encoding="utf-8")
+            report = analyze([load_skill(path)], Options())
+        return report.findings
+
+    def _codes(self, frontmatter):
+        return {item.code for item in self._findings(frontmatter)}
+
+    def _dsh_messages(self, frontmatter):
+        return [item.message for item in self._findings(frontmatter) if item.code == "dsh-ignored"]
+
+    def test_yaml_errors_make_dsh_ignore_the_skill(self):
+        fields = [
+            ("Measured", "description: Measured: it does not help"),
+            ("colon space", "description: Use X: do Y"),
+            ("colon tab", "description: Use X:\tdo Y"),
+            ("trailing colon", "description: foo:"),
+            ("unclosed double quote", 'description: "abc'),
+            ("unclosed single quote", "description: 'abc"),
+            ("mismatched quotes", "description: \"abc'"),
+            ("escaped quote never closes", 'description: "abc\\"'),
+            ("text after closing quote", 'description: "abc" def'),
+            ("text after closing bracket", "description: d\ntags: [a] x"),
+            ("unclosed flow sequence", "description: d\ntags: [a, b"),
+            ("unclosed flow mapping", "description: d\nmetadata: {author: me"),
+            ("nested flow never closes", "description: d\ntags: [a, [b]"),
+            ("at sign", "description: @foo"),
+            ("backtick", "description: `foo"),
+            ("percent", "description: %foo"),
+            ("comma", "description: ,foo"),
+            ("star", "description: *foo"),
+            ("closing bracket", "description: ]foo"),
+            ("closing brace", "description: }foo"),
+            ("dash space", "description: - foo"),
+            ("question space", "description: ? foo"),
+            ("dash alone", "description: -"),
+            ("question alone", "description: ?"),
+            ("colon alone", "description: :"),
+            ("hash only", "description: #foo"),
+            ("tab indent", "description: d\n\tsomething: x"),
+            ("tab indent in block", "description: |\n\tline"),
+            ("block header extra", "description: |x\n  line"),
+            ("block header dash extra", "description: |-x\n  line"),
+            ("continuation colon space", "description: d\n  extra: value"),
+            ("continuation trailing colon", "description: Use X:\n  cont"),
+            ("colons chained", "description: a: b: c"),
+        ]
+        for label, field in fields:
+            with self.subTest(label):
+                doc = "---\nname: alpha\n" + field + "\n---\n\nbody\n"
+                self.assertIn("dsh-ignored", self._codes(doc), field)
+
+    def test_yaml_that_parses_is_accepted(self):
+        fields = [
+            ("quoted colon double", 'description: "Use X: do Y"'),
+            ("quoted colon single", "description: 'Use X: do Y'"),
+            ("url", "description: see https://example.com/a"),
+            ("colon without space", "description: a:b"),
+            ("space colon no space", "description: Use X :Y"),
+            ("colon without space prefix", "description: :foo"),
+            ("dash without space", "description: -foo"),
+            ("question without space", "description: ?foo"),
+            ("double dash flag", "description: --flag"),
+            ("slash path", "description: /usr/bin"),
+            ("hash mid word", "description: a#b"),
+            ("hash after word", "description: hello # world"),
+            ("tab mid value", "description: a\tb"),
+            ("folded block", "description: >-\n  line one\n  line two"),
+            ("literal block", "description: |\n  line one\n  line two"),
+            ("indent digit block", "description: |2\n    indented"),
+            ("fold digit block", "description: >2\n  text"),
+            ("plus digit block", "description: |+2\n  text"),
+            ("block header comment", "description: | # note\n  text"),
+            ("plain continuation", "description: Use when X\n  and Y"),
+            ("continuation dash", "description: Use X\n  - item"),
+            ("continuation at", "description: Use X\n  @item"),
+            ("continuation colon nospace", "description: Use X\n  a:b"),
+            ("flow sequence", "description: d\ntags: [a, b, c]"),
+            ("flow mapping", "description: d\nmetadata: {author: me, version: '1.0'}"),
+            ("flow map scalar", "description: d\nmetadata: {a: 1}"),
+            ("nested flow", "description: d\ntags: [a, [b, c]]"),
+            ("multiline flow", "description: d\ntags: [a,\n  b]"),
+            ("anchor", "description: &a d"),
+            ("tag", "description: !str d"),
+            ("single escaped quote", "description: 'it''s fine'"),
+            ("escaped double quote", 'description: "say \\"hi\\""'),
+            ("quoted hash", 'description: "a # b"'),
+            ("quoted trailing colon", 'description: "foo:"'),
+            ("quoted then comment", 'description: "abc" # comment'),
+            ("quoted comment with question", 'description: "abc" # ok?'),
+            ("quoted flag", 'description: "starts with dash: - x ok"'),
+            ("multiline double quote", 'description: "line one\n  line two"'),
+            ("multiline single quote", "description: 'line one\n  line two'"),
+            ("empty map value", "description: d\nmetadata:"),
+            ("nested metadata", "description: d\nmetadata:\n  author: me\n  version: '1.0'"),
+            ("question mid", "description: what? yes"),
+            ("dash mid", "description: a-b"),
+        ]
+        for label, field in fields:
+            with self.subTest(label):
+                doc = "---\nname: alpha\n" + field + "\n---\n\nbody\n"
+                self.assertNotIn("dsh-ignored", self._codes(doc), field)
+
+    def test_a_header_offset_makes_dsh_ignore_the_skill(self):
+        for label, prefix in (("byte-order mark", "\ufeff"), ("blank line", "\n")):
+            with self.subTest(label):
+                doc = prefix + "---\nname: alpha\ndescription: d\n---\n\nbody\n"
+                self.assertIn("dsh-ignored", self._codes(doc))
+
+    def test_a_crlf_file_and_a_dashed_body_are_fine(self):
+        crlf = "---\r\nname: alpha\r\ndescription: d\r\n---\r\n\r\nbody\r\n"
+        dashed = "---\nname: alpha\ndescription: d\n---\n\n--- a body rule ---\n"
+        for doc in (crlf, dashed):
+            self.assertNotIn("dsh-ignored", self._codes(doc), doc)
+
+    def test_each_construct_names_the_yaml_problem(self):
+        cases = [
+            ("description: d\n\tsomething: x", "indentation uses a tab"),
+            ("description: |x\n  line", "block scalar header `|x` has extra characters"),
+            ("description: #foo", "starts a YAML comment"),
+            ("description: @foo", "cannot start with `@`"),
+            ("description: Use X: do Y", "nested mapping"),
+            ('description: "abc', "never closes"),
+            ('description: "abc" def', "after the closing quote"),
+            ("description: d\ntags: [a] x", "after the closing bracket"),
+            ("description: d\ntags: [a, b", "flow collection never closes"),
+        ]
+        for field, expected in cases:
+            with self.subTest(value=expected):
+                doc = "---\nname: alpha\n" + field + "\n---\n\nbody\n"
+                self.assertTrue(
+                    any(expected in message for message in self._dsh_messages(doc)),
+                    self._dsh_messages(doc),
+                )
+        for label, prefix, expected in (
+            ("byte-order mark", "\ufeff", "byte-order mark"),
+            ("blank line", "\n", "blank line before"),
+        ):
+            with self.subTest(offset=label):
+                doc = prefix + "---\nname: alpha\ndescription: d\n---\n\nbody\n"
+                self.assertTrue(
+                    any(expected in message for message in self._dsh_messages(doc)),
+                    self._dsh_messages(doc),
+                )
+
+
 class ExecHostLimitTests(unittest.TestCase):
     def _skill(self, tmp, size):
         skills = Path(tmp) / "proj" / ".dsh" / "skills"

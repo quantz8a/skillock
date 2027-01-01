@@ -36,10 +36,27 @@ fn dsh_boolean(value: &str) -> bool {
 }
 
 pub fn parse_document(raw: &str) -> Result<Frontmatter, String> {
+    let framing = dsh_framing(raw);
     let (front, body) = split_frontmatter(raw)?;
     let mut doc = parse_frontmatter(front);
     doc.body = body.trim().to_string();
+    if !framing.is_empty() {
+        let mut combined = framing;
+        combined.extend(doc.dsh_ignored);
+        doc.dsh_ignored = combined;
+    }
     Ok(doc)
+}
+
+/// DeepSeek Harness needs `---` on the very first line of the file.
+fn dsh_framing(raw: &str) -> Vec<String> {
+    if raw.starts_with('\u{feff}') {
+        return vec!["a byte-order mark before `---` makes DeepSeek Harness skip the file".into()];
+    }
+    if raw.starts_with(['\n', '\r']) {
+        return vec!["a blank line before `---` makes DeepSeek Harness skip the file".into()];
+    }
+    Vec::new()
 }
 
 fn split_frontmatter(raw: &str) -> Result<(&str, &str), String> {
@@ -133,6 +150,7 @@ fn parse_frontmatter(front: &str) -> Frontmatter {
         assign(&mut doc, &key, &text);
         i = next;
     }
+    doc.dsh_ignored.extend(yaml_notes(&lines));
     doc
 }
 
@@ -337,6 +355,222 @@ fn unquote(value: &str) -> String {
         return value[1..value.len() - 1].replace("''", "'");
     }
     value.to_string()
+}
+
+// DeepSeek Harness parses frontmatter with a real YAML parser and drops the
+// whole skill on any syntax error. Skillock reads a YAML subset, so these
+// checks name the constructs that make the two disagree.
+const YAML_PLAIN_INDICATORS: &[char] = &['@', '%', '`', ',', ']', '}', '*'];
+const YAML_PLAIN_PAIRS: &[char] = &['-', '?', ':'];
+
+/// Frontmatter constructs DeepSeek Harness's YAML parser rejects.
+fn yaml_notes(lines: &[&str]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for line in lines {
+        let indent: String = line
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        if indent.contains('\t') {
+            notes.push("frontmatter indentation uses a tab, which YAML does not allow".into());
+            break;
+        }
+    }
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+            i += 1;
+            continue;
+        }
+        let Some((_key, value)) = split_key(line) else {
+            i += 1;
+            continue;
+        };
+        let (chunk, next) = yaml_chunk(lines, i + 1, &value);
+        i = next;
+        if value.starts_with('|') || value.starts_with('>') {
+            if let Some(bad) = yaml_block_header(&value) {
+                notes.push(bad);
+            }
+            continue;
+        }
+        if !value.is_empty() {
+            notes.extend(yaml_scalar_notes(&chunk));
+        }
+    }
+    notes
+}
+
+/// The value with its indented continuation lines, and the next line.
+fn yaml_chunk(lines: &[&str], start: usize, value: &str) -> (Vec<String>, usize) {
+    let mut chunk = vec![value.to_string()];
+    let mut i = start;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.trim().is_empty() {
+            chunk.push(String::new());
+            i += 1;
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            break;
+        }
+        chunk.push(line.trim().to_string());
+        i += 1;
+    }
+    while chunk.last().is_some_and(|line| line.is_empty()) {
+        chunk.pop();
+    }
+    (chunk, i)
+}
+
+fn yaml_block_header(value: &str) -> Option<String> {
+    let mut rest = &value[1..];
+    if rest.starts_with(['+', '-']) {
+        rest = &rest[1..];
+    }
+    while rest.starts_with(|c: char| c.is_ascii_digit()) {
+        rest = &rest[1..];
+    }
+    let rest = rest.trim();
+    if !rest.is_empty() && !rest.starts_with('#') {
+        return Some(format!("block scalar header `{value}` has extra characters"));
+    }
+    None
+}
+
+fn yaml_scalar_notes(chunk: &[String]) -> Vec<String> {
+    let first = chunk.first().map(String::as_str).unwrap_or("");
+    let mut chars = first.chars();
+    let head = chars.next();
+    let second = chars.next();
+    match head {
+        Some('#') => {
+            return vec!["an unquoted `#` starts a YAML comment, so the field is empty".into()]
+        }
+        Some('"') | Some('\'') => return yaml_quoted_notes(chunk),
+        Some('[') | Some('{') => return yaml_flow_notes(chunk),
+        Some(c) if YAML_PLAIN_INDICATORS.contains(&c) => {
+            return vec![format!("an unquoted value cannot start with `{c}` in YAML")]
+        }
+        Some(c)
+            if YAML_PLAIN_PAIRS.contains(&c)
+                && (second.is_none() || matches!(second, Some(' ') | Some('\t'))) =>
+        {
+            return vec![format!("an unquoted value cannot start with `{c}` in YAML")]
+        }
+        _ => {}
+    }
+    for piece in chunk {
+        let text = strip_yaml_comment(piece);
+        let text = text.trim_end();
+        if text.is_empty() {
+            continue;
+        }
+        if text.ends_with(':') || text.contains(": ") || text.contains(":\t") {
+            return vec!["an unquoted `:` followed by a space starts a nested mapping in YAML".into()];
+        }
+    }
+    Vec::new()
+}
+
+fn strip_yaml_comment(text: &str) -> String {
+    if text.starts_with('#') {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for i in 1..chars.len() {
+        if chars[i] == '#' && matches!(chars[i - 1], ' ' | '\t') {
+            return chars[..i].iter().collect();
+        }
+    }
+    text.to_string()
+}
+
+fn yaml_closing_quote(chars: &[char], quote: char) -> Option<usize> {
+    let mut i = 1;
+    while i < chars.len() {
+        let ch = chars[i];
+        if quote == '"' && ch == '\\' {
+            i += 2;
+            continue;
+        }
+        if ch == quote {
+            if quote == '\'' && i + 1 < chars.len() && chars[i + 1] == '\'' {
+                i += 2;
+                continue;
+            }
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn yaml_quoted_notes(chunk: &[String]) -> Vec<String> {
+    let joined = chunk.join("\n");
+    let chars: Vec<char> = joined.chars().collect();
+    let quote = chars[0];
+    let Some(end) = yaml_closing_quote(&chars, quote) else {
+        return vec!["the quoted value never closes".into()];
+    };
+    let tail: String = chars[end + 1..].iter().collect();
+    for line in tail.split('\n') {
+        let stripped = strip_yaml_comment(line.trim());
+        if !stripped.trim().is_empty() {
+            return vec!["text after the closing quote".into()];
+        }
+    }
+    Vec::new()
+}
+
+fn yaml_flow_notes(chunk: &[String]) -> Vec<String> {
+    let joined = chunk.join("\n");
+    let chars: Vec<char> = joined.chars().collect();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                i += 2;
+                continue;
+            }
+            if ch == q {
+                if q == '\'' && i + 1 < chars.len() && chars[i + 1] == '\'' {
+                    i += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '[' || ch == '{' {
+            depth += 1;
+        } else if ch == ']' || ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                let tail: String = chars[i + 1..].iter().collect();
+                for line in tail.split('\n') {
+                    let stripped = strip_yaml_comment(line.trim());
+                    if !stripped.trim().is_empty() {
+                        return vec!["text after the closing bracket".into()];
+                    }
+                }
+                return Vec::new();
+            }
+        }
+        i += 1;
+    }
+    vec!["the flow collection never closes".into()]
 }
 
 #[cfg(test)]

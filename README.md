@@ -69,7 +69,7 @@ That example pack is the failure mode already written down in public issue track
 | `startup-budget` | warning | The sum of every name and description exceeds the startup budget (default 4000) |
 | `lock-drift`, `lock-new`, `lock-removed` | warning | The tree no longer matches `SKILLOCK.toml` |
 | `cache-order` | warning | A changed or removed skill sits in front of an unchanged one, so the prompt prefix cannot stay cached |
-| `dsh-ignored` | warning | DeepSeek Harness will not load the file: a legacy invocation field (`modelInvocable`, `disableModelInvocation`, `userInvocable`), or a non-boolean `disable-model-invocation` / `user-invocable` |
+| `dsh-ignored` | warning | DeepSeek Harness will not load the file: a legacy invocation field (`modelInvocable`, `disableModelInvocation`, `userInvocable`), a non-boolean `disable-model-invocation` / `user-invocable`, frontmatter YAML that DSH's parser rejects (an unquoted `: `, an unclosed quote or bracket, a `#` comment, a tab indent), or a byte-order mark or blank line before `---` |
 | `dsh-exec-host-limit` | warning | A DeepSeek Harness root holds more content than one discovery response carries, so an exec-host connection drops the whole root |
 | `risk-remote-exec` | error | The body pipes a download straight into a shell (`curl … \| sh`, `iwr … \| iex`) |
 | `risk-secret-exfil` | error / warning | A credential read and a network upload on one line (error), or in one skill on different lines (warning) |
@@ -304,7 +304,7 @@ PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 
 Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 目前只在 Python 版里。
 
-检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。DeepSeek Harness 专属两条警告：`dsh-ignored` 是 DSH 根本不会加载这份文件（frontmatter 用了 `modelInvocable`、`disableModelInvocation`、`userInvocable` 这类旧字段，或 `disable-model-invocation`、`user-invocable` 的值不是布尔）；`dsh-exec-host-limit` 是一个 DSH 根的内容超过单次发现响应能带的大小，exec host 连接上整个根会被丢掉。
+检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。DeepSeek Harness 专属两条警告：`dsh-ignored` 是 DSH 根本不会加载这份文件（frontmatter 用了 `modelInvocable`、`disableModelInvocation`、`userInvocable` 这类旧字段，`disable-model-invocation`、`user-invocable` 的值不是布尔，DSH 的 YAML 解析器拒绝的 frontmatter 语法，比如未加引号的 `: `、未闭合的引号或括号、`#` 注释、缩进里的 tab，或 `---` 前有 BOM、空行）；`dsh-exec-host-limit` 是一个 DSH 根的内容超过单次发现响应能带的大小，exec host 连接上整个根会被丢掉。
 
 安全检查只在 Python 版里：`risk-remote-exec` 把下载直接管道给 shell，`risk-secret-exfil` 读凭据再外传，`risk-guard-bypass` 关掉校验，`risk-instruction-override` 让 agent 忽略上级指令，`risk-conceal` 让 agent 对用户隐瞒，`risk-destructive` 破坏数据。`skillock audit` 只报这一类，有错误级命中时退出码是 1，每条都带文件、行号和原文。文档里写「禁止这样做」的、被引号或反引号包住且上下文说明它是清单或数据的，都不报。`optimize` 会拿掉带错误级风险的技能，`--keep-risky` 可以保留。
 

@@ -319,9 +319,20 @@ class Frontmatter:
     dsh_ignored: list = field(default_factory=list)
 
 
+def _dsh_framing(raw):
+    """DeepSeek Harness needs `---` on the very first line of the file."""
+    if raw.startswith("\ufeff"):
+        return ["a byte-order mark before `---` makes DeepSeek Harness skip the file"]
+    if raw[:1] in ("\n", "\r"):
+        return ["a blank line before `---` makes DeepSeek Harness skip the file"]
+    return []
+
+
 def parse_document(raw):
+    framing = _dsh_framing(raw)
     front, body = _split_frontmatter(raw)
     doc = _parse_frontmatter(front)
+    doc.dsh_ignored = framing + doc.dsh_ignored
     lead = len(body) - len(body.lstrip())
     # File line of the first body character, so findings can point at a line.
     doc.body_line = 3 + front.count("\n") + body.count("\n", 0, lead)
@@ -391,6 +402,7 @@ def _parse_frontmatter(front):
             continue
         text, i = _read_plain(lines, i + 1, _unquote(value))
         _assign(doc, key, text)
+    doc.dsh_ignored.extend(_yaml_notes(lines))
     return doc
 
 
@@ -422,6 +434,165 @@ def _unquote(value):
     if len(value) >= 2 and value[0] == value[-1] == "'":
         return value[1:-1].replace("''", "'")
     return value
+
+
+# DeepSeek Harness parses frontmatter with a real YAML parser and drops the
+# whole skill on any syntax error. Skillock reads a YAML subset, so these
+# checks name the constructs that make the two disagree.
+YAML_PLAIN_INDICATORS = "@%`,]}*"
+YAML_PLAIN_PAIRS = ("-", "?", ":")
+
+
+def _yaml_notes(lines):
+    """Frontmatter constructs DeepSeek Harness's YAML parser rejects."""
+    notes = []
+    for line in lines:
+        indent = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in indent:
+            notes.append("frontmatter indentation uses a tab, which YAML does not allow")
+            break
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip() or line[:1] in " \t":
+            i += 1
+            continue
+        key, value = _split_key(line)
+        if key is None:
+            i += 1
+            continue
+        chunk, i = _yaml_chunk(lines, i + 1, value)
+        if value[:1] in ("|", ">"):
+            bad = _yaml_block_header(value)
+            if bad:
+                notes.append(bad)
+            continue
+        if value:
+            notes.extend(_yaml_scalar_notes(chunk))
+    return notes
+
+
+def _yaml_chunk(lines, start, value):
+    """The value with its indented continuation lines, and the next line."""
+    chunk = [value]
+    i = start
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            chunk.append("")
+            i += 1
+            continue
+        if line[:1] not in " \t":
+            break
+        chunk.append(line.strip())
+        i += 1
+    while chunk and chunk[-1] == "":
+        chunk.pop()
+    return chunk, i
+
+
+def _yaml_block_header(value):
+    rest = value[1:]
+    if rest[:1] in ("+", "-"):
+        rest = rest[1:]
+    while rest[:1].isdigit():
+        rest = rest[1:]
+    rest = rest.strip()
+    if rest and not rest.startswith("#"):
+        return f"block scalar header `{value}` has extra characters"
+    return None
+
+
+def _yaml_scalar_notes(chunk):
+    first = chunk[0]
+    if first[:1] == "#":
+        return ["an unquoted `#` starts a YAML comment, so the field is empty"]
+    if first[:1] in ('"', "'"):
+        return _yaml_quoted_notes(chunk)
+    if first[:1] in ("[", "{"):
+        return _yaml_flow_notes(chunk)
+    if first[:1] in YAML_PLAIN_INDICATORS:
+        return [f"an unquoted value cannot start with `{first[0]}` in YAML"]
+    if first[:1] in YAML_PLAIN_PAIRS and (len(first) == 1 or first[1] in " \t"):
+        return [f"an unquoted value cannot start with `{first[0]}` in YAML"]
+    for piece in chunk:
+        text = _strip_yaml_comment(piece).rstrip()
+        if not text:
+            continue
+        if text.endswith(":") or ": " in text or ":\t" in text:
+            return ["an unquoted `:` followed by a space starts a nested mapping in YAML"]
+    return []
+
+
+def _strip_yaml_comment(text):
+    if text.startswith("#"):
+        return ""
+    for i in range(1, len(text)):
+        if text[i] == "#" and text[i - 1] in " \t":
+            return text[:i]
+    return text
+
+
+def _yaml_closing_quote(text, quote):
+    i = 1
+    while i < len(text):
+        ch = text[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            if quote == "'" and i + 1 < len(text) and text[i + 1] == "'":
+                i += 2
+                continue
+            return i
+        i += 1
+    return None
+
+
+def _yaml_quoted_notes(chunk):
+    joined = "\n".join(chunk)
+    end = _yaml_closing_quote(joined, joined[0])
+    if end is None:
+        return ["the quoted value never closes"]
+    for line in joined[end + 1 :].split("\n"):
+        if _strip_yaml_comment(line.strip()).strip():
+            return ["text after the closing quote"]
+    return []
+
+
+def _yaml_flow_notes(chunk):
+    joined = "\n".join(chunk)
+    depth = 0
+    quote = None
+    i = 0
+    while i < len(joined):
+        ch = joined[i]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and i + 1 < len(joined) and joined[i + 1] == "'":
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in '"\'':
+            quote = ch
+            i += 1
+            continue
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth == 0:
+                for line in joined[i + 1 :].split("\n"):
+                    if _strip_yaml_comment(line.strip()).strip():
+                        return ["text after the closing bracket"]
+                return []
+        i += 1
+    return ["the flow collection never closes"]
 
 
 def _read_plain(lines, start, first):

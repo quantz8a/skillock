@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use skillock::{
@@ -392,4 +392,172 @@ fn a_relative_home_override_resolves_against_the_working_directory() {
     }
     let cwd = std::env::current_dir().expect("cwd");
     assert_eq!(dsh, Some(cwd.join("relhome/skills")));
+}
+
+fn dsh_messages(root: &Path, raw: &str) -> Vec<String> {
+    let path = root.join("alpha.md");
+    fs::write(&path, raw).expect("write");
+    let report = analyze(&[load_skill(&path)], &Options::default());
+    report
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "dsh-ignored")
+        .map(|finding| finding.message.clone())
+        .collect()
+}
+
+#[test]
+fn yaml_errors_make_dsh_ignore_the_skill() {
+    let root = temp_root("yaml-reject");
+    let rejected = [
+        "description: Measured: it does not help",
+        "description: Use X: do Y",
+        "description: Use X:\tdo Y",
+        "description: foo:",
+        r#"description: "abc"#,
+        "description: 'abc",
+        r#"description: "abc'"#,
+        r#"description: "abc\""#,
+        r#"description: "abc" def"#,
+        "description: d\ntags: [a] x",
+        "description: d\ntags: [a, b",
+        "description: d\nmetadata: {author: me",
+        "description: d\ntags: [a, [b]",
+        "description: @foo",
+        "description: `foo",
+        "description: %foo",
+        "description: ,foo",
+        "description: *foo",
+        "description: ]foo",
+        "description: }foo",
+        "description: - foo",
+        "description: ? foo",
+        "description: -",
+        "description: ?",
+        "description: :",
+        "description: #foo",
+        "description: d\n\tsomething: x",
+        "description: |\n\tline",
+        "description: |x\n  line",
+        "description: |-x\n  line",
+        "description: d\n  extra: value",
+        "description: Use X:\n  cont",
+        "description: a: b: c",
+    ];
+    for case in rejected {
+        let raw = format!("---\nname: alpha\n{case}\n---\n\nbody\n");
+        let messages = dsh_messages(&root, &raw);
+        assert!(!messages.is_empty(), "{case:?} should be ignored");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn yaml_that_parses_is_accepted() {
+    let root = temp_root("yaml-accept");
+    let accepted = [
+        r#"description: "Use X: do Y""#,
+        "description: 'Use X: do Y'",
+        "description: see https://example.com/a",
+        "description: a:b",
+        "description: Use X :Y",
+        "description: :foo",
+        "description: -foo",
+        "description: ?foo",
+        "description: --flag",
+        "description: /usr/bin",
+        "description: a#b",
+        "description: hello # world",
+        "description: a\tb",
+        "description: >-\n  line one\n  line two",
+        "description: |\n  line one\n  line two",
+        "description: |2\n    indented",
+        "description: >2\n  text",
+        "description: |+2\n  text",
+        "description: | # note\n  text",
+        "description: Use when X\n  and Y",
+        "description: Use X\n  - item",
+        "description: Use X\n  @item",
+        "description: Use X\n  a:b",
+        "description: d\ntags: [a, b, c]",
+        "description: d\nmetadata: {author: me, version: '1.0'}",
+        "description: d\nmetadata: {a: 1}",
+        "description: d\ntags: [a, [b, c]]",
+        "description: d\ntags: [a,\n  b]",
+        "description: &a d",
+        "description: !str d",
+        "description: 'it''s fine'",
+        r#"description: "say \"hi\"""#,
+        r#"description: "a # b""#,
+        r#"description: "foo:""#,
+        r#"description: "abc" # comment"#,
+        r#"description: "abc" # ok?"#,
+        r#"description: "starts with dash: - x ok""#,
+        "description: \"line one\n  line two\"",
+        "description: 'line one\n  line two'",
+        "description: d\nmetadata:",
+        "description: d\nmetadata:\n  author: me\n  version: '1.0'",
+        "description: what? yes",
+        "description: a-b",
+    ];
+    for case in accepted {
+        let raw = format!("---\nname: alpha\n{case}\n---\n\nbody\n");
+        let messages = dsh_messages(&root, &raw);
+        assert!(messages.is_empty(), "{case:?} should be accepted: {messages:?}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_header_offset_makes_dsh_ignore_the_skill() {
+    let root = temp_root("yaml-framing");
+    let cases = [
+        ("\u{feff}---\nname: alpha\ndescription: d\n---\n\nbody\n", "byte-order mark"),
+        ("\n---\nname: alpha\ndescription: d\n---\n\nbody\n", "blank line before"),
+    ];
+    for (raw, expected) in cases {
+        let messages = dsh_messages(&root, raw);
+        assert!(
+            messages.iter().any(|message| message.contains(expected)),
+            "{raw:?}: {messages:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_crlf_file_and_a_dashed_body_are_fine() {
+    let root = temp_root("yaml-framing-ok");
+    let crlf = "---\r\nname: alpha\r\ndescription: d\r\n---\r\n\r\nbody\r\n";
+    let dashed = "---\nname: alpha\ndescription: d\n---\n\n--- a body rule ---\n";
+    for raw in [crlf, dashed] {
+        let messages = dsh_messages(&root, raw);
+        assert!(messages.is_empty(), "{raw:?}: {messages:?}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn each_yaml_construct_names_the_problem() {
+    let root = temp_root("yaml-message");
+    let cases = [
+        ("description: d\n\tsomething: x", "indentation uses a tab"),
+        ("description: |x\n  line", "block scalar header `|x` has extra characters"),
+        ("description: #foo", "starts a YAML comment"),
+        ("description: @foo", "cannot start with `@`"),
+        ("description: Use X: do Y", "nested mapping"),
+        (r#"description: "abc"#, "never closes"),
+        (r#"description: "abc" def"#, "after the closing quote"),
+        ("description: d\ntags: [a] x", "after the closing bracket"),
+        ("description: d\ntags: [a, b", "flow collection never closes"),
+    ];
+    for (case, expected) in cases {
+        let raw = format!("---\nname: alpha\n{case}\n---\n\nbody\n");
+        let messages = dsh_messages(&root, &raw);
+        assert!(
+            messages.iter().any(|message| message.contains(expected)),
+            "{case:?}: {messages:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
 }
