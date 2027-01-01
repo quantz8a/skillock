@@ -26,6 +26,8 @@ Install the skill with one command:
 npx skills add quantz8a/skillock -g -y
 ```
 
+The installed skill is self-contained: it carries the zero-dependency Python CLI under `vendor/skillock` and a launcher at `scripts/run.py`, so it runs without a separate install. When `skillock` is not on PATH, use `python3 <skill-dir>/scripts/run.py check .` — for example `python3 ~/.dsh/skills/skillock/scripts/run.py check .` after a DeepSeek Harness install. Python 3.9+ is all it needs.
+
 DeepSeek Harness reads the same `SKILL.md` format: put `skills/skillock` in `.dsh/skills` for one project or in `$DSH_HOME/skills` (default `~/.dsh/skills`) for every workspace, and skillock scans both. DeepSeek Harness also accepts a flat `<root>/<name>.md` next to `<root>/<name>/SKILL.md`; skillock reads those too and expects the frontmatter `name` to match the file name.
 
 Python 3.9 or newer is enough to run the checker. Nothing to compile, and the same command runs on macOS, Linux, and Windows:
@@ -40,6 +42,8 @@ From a checkout, without installing:
 ```
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
+
+After editing `python/skillock/`, run `python3 scripts/sync_skill_cli.py` to refresh the copy bundled inside `skills/skillock/` (`--check` only verifies it). CI runs the check.
 
 The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `fix` ships in both builds; `optimize` is in the Python build.
 
@@ -305,6 +309,8 @@ skillock 扫一组 `SKILL.md`，回答三件事：启动时 name 和 description
 ```
 npx skills add quantz8a/skillock -g -y
 ```
+
+技能目录自带零依赖的 Python 版 CLI（`vendor/skillock` 和 `scripts/run.py`），`skillock` 不在 PATH 时直接跑 `python3 <技能目录>/scripts/run.py check .`，DSH 装完后就是 `python3 ~/.dsh/skills/skillock/scripts/run.py check .`，只需要 Python 3.9+。
 
 检查器先用 Python 版。`pip install ./python` 之后命令还是 `skillock`，macOS、Linux、Windows 同一套。不安装时：
 
