@@ -595,6 +595,109 @@ def _yaml_flow_notes(chunk):
     return ["the flow collection never closes"]
 
 
+# Keys DeepSeek Harness rejects and the current field each one maps to.
+LEGACY_INVOCATION_FIXES = (
+    ("modelInvocable", "disable-model-invocation", True),
+    ("disableModelInvocation", "disable-model-invocation", False),
+    ("userInvocable", "user-invocable", False),
+)
+YAML_BOOLEAN_TRUE = {"true", "1", "yes", "on"}
+YAML_BOOLEAN_FALSE = {"false", "0", "no", "off"}
+YAML_FIXABLE_NOTES = (
+    "an unquoted `#` starts a YAML comment",
+    "an unquoted value cannot start with",
+    "an unquoted `:` followed by a space",
+)
+
+
+def fix_document(raw):
+    """Rewrite deterministic frontmatter problems DeepSeek Harness rejects.
+
+    Returns (text, changes) where changes is a list of human-readable edit
+    descriptions. Files with no fixable problem come back unchanged.
+    """
+    changes = []
+    has_bom = raw.startswith("\ufeff")
+    body = raw[1:] if has_bom else raw
+    candidate = body.lstrip("\r\n")
+    if not candidate.startswith("---"):
+        return raw, changes
+    first_line = candidate.split("\n", 1)[0].rstrip("\r")
+    if first_line != "---":
+        return raw, changes
+    base_lines = candidate.split("\n")
+    close = None
+    for index in range(1, len(base_lines)):
+        if base_lines[index].rstrip("\r") == "---":
+            close = index
+            break
+    if close is None:
+        return raw, changes
+    text = candidate
+    if has_bom:
+        changes.append("removed the byte-order mark before ---")
+    if len(text) != len(body):
+        changes.append("removed blank lines before ---")
+    lines = text.split("\n")
+    front = [line.rstrip("\r") for line in lines[1:close]]
+    keys = set()
+    for line in front:
+        if not line.strip() or line[:1] in (" ", "\t"):
+            continue
+        key, _value = _split_key(line)
+        if key is not None:
+            keys.add(key)
+    for offset, line in enumerate(front):
+        if not line.strip() or line[:1] in (" ", "\t"):
+            continue
+        key, value = _split_key(line)
+        if key is None or value == "":
+            continue
+        line_index = 1 + offset
+        cr = "\r" if lines[line_index].endswith("\r") else ""
+        converted = _fix_legacy_key(key, value, keys)
+        if converted is not None:
+            new_key, new_value = converted
+            bare_line = lines[line_index][:-1] if cr else lines[line_index]
+            colon = bare_line.index(":")
+            if new_value != value:
+                lines[line_index] = f"{new_key}: {new_value}{cr}"
+            else:
+                lines[line_index] = f"{new_key}:{bare_line[colon + 1:]}{cr}"
+            keys.add(new_key)
+            changes.append(
+                f"line {offset + 2}: renamed legacy field `{key}` to `{new_key}`"
+            )
+            continue
+        chunk, _next = _yaml_chunk(front, offset + 1, value)
+        if len(chunk) != 1:
+            continue
+        notes = _yaml_scalar_notes(chunk)
+        if not notes or not any(note.startswith(YAML_FIXABLE_NOTES) for note in notes):
+            continue
+        fixed_value = "'" + value.replace("'", "''") + "'"
+        lines[line_index] = f"{key}: {fixed_value}{cr}"
+        changes.append(f"line {offset + 2}: quoted the frontmatter value of `{key}`")
+    return "\n".join(lines), changes
+
+
+def _fix_legacy_key(key, value, keys):
+    for legacy, current, invert in LEGACY_INVOCATION_FIXES:
+        if key != legacy:
+            continue
+        if current in keys:
+            return None
+        token = _unquote(value).strip().lower()
+        if invert:
+            if token in YAML_BOOLEAN_TRUE:
+                return current, "false"
+            if token in YAML_BOOLEAN_FALSE:
+                return current, "true"
+            return None
+        return current, value
+    return None
+
+
 def _read_plain(lines, start, first):
     text = first
     i = start

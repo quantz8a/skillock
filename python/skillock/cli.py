@@ -18,6 +18,7 @@ from skillock.engine import (
     discover,
     dsh_exec_host_findings,
     estimate_tokens,
+    fix_document,
     load_skill,
     local_roots,
     optimize,
@@ -60,7 +61,7 @@ def main(argv=None):
         return 0
     if args and args[0] == "hook":
         return _hook(args[1:])
-    if args and args[0] in ("check", "lock", "optimize", "layout", "audit"):
+    if args and args[0] in ("check", "lock", "optimize", "layout", "audit", "fix"):
         command, rest = args[0], args[1:]
     else:
         command, rest = "check", args
@@ -83,6 +84,8 @@ def main(argv=None):
         return _layout(cwd, cli)
     if command == "audit":
         return _audit(cwd, cli)
+    if command == "fix":
+        return _fix(cwd, cli)
     return _run(cwd, cli)
 
 
@@ -98,6 +101,7 @@ def _parse(cwd, args):
         "paths": [],
         "explicit": set(),
         "use_lock": True,
+        "fix_write": False,
     }
     i = 0
     while i < len(args):
@@ -110,6 +114,8 @@ def _parse(cwd, args):
             cli["options"].keep_risky = True
         elif arg == "--json":
             cli["json"] = True
+        elif arg == "--write":
+            cli["fix_write"] = True
         elif arg == "--lock":
             cli["write"] = True
         elif arg == "--no-lock":
@@ -435,6 +441,72 @@ def _audit(cwd, cli):
     return 0
 
 
+def _fix(cwd, cli):
+    """Rewrite deterministic frontmatter problems DeepSeek Harness rejects."""
+    skills = _collect(cwd, cli)
+    files = []
+    for skill in skills:
+        path = skill.path
+        display = str(path).replace("\\", "/")
+        try:
+            raw = path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as err:
+            print(f"skillock: could not read {display}: {err}", file=sys.stderr)
+            continue
+        fixed, changes = fix_document(raw)
+        if changes:
+            files.append((path, fixed, changes))
+    total = sum(len(changes) for _path, _fixed, changes in files)
+    if cli["json"]:
+        import json
+
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "skills": len(skills),
+                    "written": bool(cli["fix_write"]),
+                    "files": [
+                        {
+                            "path": str(path).replace("\\", "/"),
+                            "changes": changes,
+                        }
+                        for path, _fixed, changes in files
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+    else:
+        lines = [f"fix · {len(skills)} skills · {total} fixes · {len(files)} files\n"]
+        if files:
+            lines.append("\n")
+            for path, _fixed, changes in files:
+                lines.append(f"{str(path).replace(chr(92), '/')}\n")
+                for change in changes:
+                    lines.append(f"  {change}\n")
+            if not cli["fix_write"]:
+                lines.append("\nrerun with --write to apply\n")
+        else:
+            lines.append("\nnothing to fix\n")
+        sys.stdout.write("".join(lines))
+    if cli["fix_write"]:
+        for path, fixed, _changes in files:
+            try:
+                path.write_bytes(fixed.encode("utf-8"))
+            except OSError as err:
+                print(f"skillock: could not write {path}: {err}", file=sys.stderr)
+                return 2
+            if not cli["json"]:
+                print(f"wrote {path}", file=sys.stderr)
+        if files and cli["lockfile"].is_file() and not cli["json"]:
+            print(f"run skillock lock to refresh {cli['lockfile']}", file=sys.stderr)
+    if files and not cli["fix_write"]:
+        return 1
+    return 0
+
+
 def _hook(args):
     if not args or args[0] not in ("install", "uninstall"):
         print("usage: skillock hook install|uninstall", file=sys.stderr)
@@ -500,6 +572,7 @@ Usage:
   skillock optimize [options] [paths...]
   skillock layout [options] [paths...]
   skillock audit [options] [paths...]
+  skillock fix   [options] [paths...]
   skillock hook install|uninstall
 
 optimize keeps a maximal set that can be installed together under harness
@@ -517,6 +590,13 @@ network, turning off a safety check, telling the agent to ignore its own
 instructions or to hide what it did, and destructive commands. A clause
 that forbids the action ("never run curl ... | sh") is not reported.
 check reports the same findings; optimize drops the error-level ones.
+
+fix rewrites frontmatter problems DeepSeek Harness rejects: a
+byte-order mark or blank line before ---, legacy invocation fields
+(modelInvocable, disableModelInvocation, userInvocable), and unquoted
+plain values that need quotes (a : followed by a space, a trailing :,
+an indicator start, or a leading #). Without --write it prints the
+planned edits and exits 1 when there are any; --write applies them.
 
 hook install writes a git pre-commit that runs `skillock check --strict`
 when SKILL.md files change.
@@ -554,6 +634,7 @@ Options:
   --strict-conflicts    Treat soft conflict-graph edges as hard when optimizing
   --keep-risky          Keep skills with error-level dangerous instructions when optimizing
   --lock                Write SKILLOCK.toml after check
+  --write               Apply the edits planned by `fix`
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
   --no-lock             Do not compare against an existing lockfile; ignore locked settings too
   --user                Also scan skill directories in $HOME

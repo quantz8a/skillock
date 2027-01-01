@@ -41,7 +41,7 @@ From a checkout, without installing:
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
 
-The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `optimize` is in the Python build.
+The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `optimize` and `fix` are in the Python build.
 
 That example pack is the failure mode already written down in public issue trackers: a skill that makes the agent slow, two skills that pin different OpenCode majors, and a pin the installed version has drifted past.
 
@@ -103,6 +103,16 @@ PYTHONPATH=python python3 -m skillock optimize examples --harness opencode=2.0.1
 ```
 
 `optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml` and records the harness versions the solver resolved (the installed version when it fits, otherwise the lowest version in the shared pin range) in `[harness]`.
+
+## Fix
+
+```
+PYTHONPATH=python python3 -m skillock fix examples
+```
+
+`fix` rewrites the frontmatter problems that make DeepSeek Harness skip a file: a byte-order mark or blank line before `---`, legacy invocation fields (`modelInvocable` becomes `disable-model-invocation` with the value flipped, `disableModelInvocation` and `userInvocable` become their current names), and unquoted plain values its YAML parser rejects (a `: ` inside the value, a trailing `:`, a leading `#` or indicator character). A field that already exists under the current name is left alone. Unclosed quotes or brackets, block scalars, tabs, and multi-line plain values are not guessed at.
+
+Without `--write` it prints the planned edits per file and exits 1 when there are any; `--write` applies them and exits 0. CRLF line endings are preserved. After writing, run `skillock lock` when the directory has a `SKILLOCK.toml`.
 
 ## Dangerous instructions
 
@@ -302,7 +312,7 @@ npx skills add quantz8a/skillock -g -y
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
 
-Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 目前只在 Python 版里。
+Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 和 `fix` 目前只在 Python 版里。
 
 检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。DeepSeek Harness 专属两条警告：`dsh-ignored` 是 DSH 根本不会加载这份文件（frontmatter 用了 `modelInvocable`、`disableModelInvocation`、`userInvocable` 这类旧字段，`disable-model-invocation`、`user-invocable` 的值不是布尔，DSH 的 YAML 解析器拒绝的 frontmatter 语法，比如未加引号的 `: `、未闭合的引号或括号、`#` 注释、缩进里的 tab，或 `---` 前有 BOM、空行）；`dsh-exec-host-limit` 是一个 DSH 根的内容超过单次发现响应能带的大小，exec host 连接上整个根会被丢掉。
 
@@ -313,6 +323,10 @@ Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releas
 `skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。名字叫 `skills` 的被扫目录里，直接放着的 `<name>.md` 也会当成技能读（DeepSeek Harness 的扁平布局）：它的 `name` 要和文件名一致，`SKILL.md` 仍然要跟父目录同名；嵌套在子目录里的 `.md`、隐藏文件和大写开头的文件名都不算。项目根按 DeepSeek Harness 的方式解析：向上找到最近一个含 `.git` 的目录一并扫描，所以在子目录里跑也能看到项目根的技能目录。`--user` 还会读 `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`），用户级 DSH 根会跳过 `.system` 子目录。`$DSH_HOME`、`$DSH_AGENTS_HOME` 为空或只有空白时按未设置处理，开头的 `~` 会展开，和 DeepSeek Harness 的解析方式一致。
 
 `skillock optimize` 自动收成一组能一起装的技能。它会拿掉不合规范的清单、重名里多出来的那份、已装版本对不上的钉；钉还是互斥时，拿掉和别人冲突最多的那一个。启动 token 仍超过 `--budget`（默认 4000）时，从 name 和 description 最大的开始拿掉。正文超预算只报告，不改写技能。它不编辑、不删除 `SKILL.md`。`--lock` 把留下的那一组写成锁文件。示例目录加上 `--harness opencode=2.0.1` 的结果是留下 3 个、拿掉 3 个、启动 84 token。`planner` 还在，正文仍然超过激活预算。
+
+`skillock fix` 改写让 DeepSeek Harness 跳过文件的 frontmatter 问题：`---` 前的 BOM 或空行、旧调用字段（`modelInvocable` 转成 `disable-model-invocation` 并把值取反，`disableModelInvocation` 和 `userInvocable` 改成现在的名字），以及它的 YAML 解析器拒绝的未加引号普通值（值里的 `: `、结尾的 `:`、开头的 `#` 或指示符）。当前字段已经存在时不动。未闭合的引号或括号、块标量、tab、多行普通值不猜。
+
+不加 `--write` 时按文件打印计划修改并在有待修项时退出 1；`--write` 才真正写入并退出 0。CRLF 行尾保留。写完后如果目录里有 `SKILLOCK.toml`，再跑一次 `skillock lock`。
 
 ## What this is not
 
