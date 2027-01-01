@@ -418,11 +418,28 @@ def download(repo, branch, path, auth):
     return read_url(url, headers, timeout=30)
 
 
+RISK_PREFIX = "risk-"
+
+
 def code_summary(findings):
+    """Other codes first (top four), then every risk code so none is truncated."""
     counts = Counter(item.code for item in findings)
     if not counts:
         return "通过"
-    return ", ".join(f"{code} {count}" for code, count in counts.most_common(4))
+    plain = Counter({code: n for code, n in counts.items() if not code.startswith(RISK_PREFIX)})
+    risky = Counter({code: n for code, n in counts.items() if code.startswith(RISK_PREFIX)})
+    parts = [f"{code} {count}" for code, count in plain.most_common(4)]
+    parts += [f"{code} {count}" for code, count in sorted(risky.items())]
+    return ", ".join(parts)
+
+
+def risk_cell(row):
+    """Risk count for the table: 0, 2, or 2（1 错误） when one is error-level."""
+    total = row.get("risks") or 0
+    if not total:
+        return "0"
+    errors = row.get("risk_errors") or 0
+    return f"{total}（{errors} 错误）" if errors else str(total)
 
 
 def load_json(path, fallback):
@@ -528,6 +545,8 @@ def evaluate_file(path):
     report = analyze([skill], Options(tokenizer=TOKENIZER))
     errors = sum(item.level == "error" for item in report.findings)
     warnings = sum(item.level == "warning" for item in report.findings)
+    risks = list(getattr(report, "risks", None) or [])
+    risk_counts = Counter(hit["code"] for hit in risks)
     name = skill.name or path.parent.name
     return {
         "name": name,
@@ -535,6 +554,19 @@ def evaluate_file(path):
         "body_tokens": report.body_tokens,
         "errors": errors,
         "warnings": warnings,
+        "risks": len(risks),
+        "risk_errors": sum(1 for hit in risks if hit["level"] == "error"),
+        "risk_codes": ", ".join(f"{code} {count}" for code, count in sorted(risk_counts.items())),
+        "risk_details": [
+            {
+                "code": hit["code"],
+                "level": hit["level"],
+                "line": hit["line"],
+                "where": hit["where"],
+                "evidence": hit["evidence"],
+            }
+            for hit in risks
+        ],
         "codes": code_summary(report.findings),
     }
 
@@ -555,12 +587,12 @@ def ranked(rows):
 
 def markdown_table(rows):
     lines = [
-        "| # | 技能 | 安装 | 仓库 | 星 | 启动 token | 正文 token | 错误 | 警告 | 较上次 | 检查 |",
-        "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| # | 技能 | 安装 | 仓库 | 星 | 启动 token | 正文 token | 错误 | 警告 | 风险 | 较上次 | 检查 |",
+        "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for i, row in enumerate(rows, start=1):
         lines.append(
-            f"| {i} | [{row['name']}]({row['file_url']}) | `{row['install']}` | [{row['repo']}]({row['url']}) | {fmt(row['stars'])} | {fmt(row['startup_tokens'])} | {fmt(row['body_tokens'])} | {row['errors']} | {row['warnings']} | {delta_text(row['delta'])} | {row['codes']} |"
+            f"| {i} | [{row['name']}]({row['file_url']}) | `{row['install']}` | [{row['repo']}]({row['url']}) | {fmt(row['stars'])} | {fmt(row['startup_tokens'])} | {fmt(row['body_tokens'])} | {row['errors']} | {row['warnings']} | {risk_cell(row)} | {delta_text(row['delta'])} | {row['codes']} |"
         )
     return "\n".join(lines)
 
@@ -571,7 +603,7 @@ def readme_block(categories, updated):
         + BOARD_TITLES
         + "。同一份正文或同名技能只保留星数最高的那一处。排名按启动 token 从高到低，每 6 小时重测一次。安装列是一条命令。skillock 自己不进榜。完整页面：[Hana 测评]("
         + PAGE
-        + ")。",
+        + ")。风险列是正文里的危险指令数（括号里是错误级），具体规则码在检查列。",
         "",
         f"最近一次测评：{updated}。",
         "",
@@ -591,7 +623,12 @@ def readme_block(categories, updated):
 
 def html_row(index, row):
     command = escape(row["install"], quote=True)
-    tone = "ok" if row["errors"] == 0 and row["codes"] == "通过" else "bad"
+    if row["errors"] or row.get("risk_errors"):
+        tone = "bad"
+    elif row["codes"] != "通过" or row.get("risks"):
+        tone = "warn"
+    else:
+        tone = "ok"
     change = ""
     if row.get("delta") not in (None, 0):
         change = f' · 较上次 {escape(delta_text(row["delta"]))}'
@@ -602,7 +639,8 @@ def html_row(index, row):
         f'<a class="skill" href="{escape(row["file_url"])}">{escape(row["name"])}</a>'
         f'<a class="repo" href="{escape(row["url"])}">{escape(row["repo"])}</a>'
         "</div>"
-        f'<p class="facts">正文 {fmt(row["body_tokens"])} · 星 {fmt(row["stars"])} · <span class="{tone}">{escape(row["codes"])}</span>{change}</p>'
+        f'<p class="facts">正文 {fmt(row["body_tokens"])} · 星 {fmt(row["stars"])} · 风险 {escape(risk_cell(row))} · '
+        f'<span class="{tone}">{escape(row["codes"])}</span>{change}</p>'
         '<div class="stat">'
         f"<b>{fmt(row['startup_tokens'])}</b><small>启动</small>"
         "</div>"
@@ -785,6 +823,7 @@ def html_page(categories, failed, updated):
     font-size: 13px;
   }}
   .ok {{ color: #161616; }}
+  .warn {{ color: #8A5A00; }}
   .bad {{ color: #E24A2A; }}
   .stat {{ grid-area: stat; text-align: right; }}
   .stat b {{
