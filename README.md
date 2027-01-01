@@ -69,6 +69,8 @@ That example pack is the failure mode already written down in public issue track
 | `startup-budget` | warning | The sum of every name and description exceeds the startup budget (default 4000) |
 | `lock-drift`, `lock-new`, `lock-removed` | warning | The tree no longer matches `SKILLOCK.toml` |
 | `cache-order` | warning | A changed or removed skill sits in front of an unchanged one, so the prompt prefix cannot stay cached |
+| `dsh-ignored` | warning | DeepSeek Harness will not load the file: a legacy invocation field (`modelInvocable`, `disableModelInvocation`, `userInvocable`), or a non-boolean `disable-model-invocation` / `user-invocable` |
+| `dsh-exec-host-limit` | warning | A DeepSeek Harness root holds more content than one discovery response carries, so an exec-host connection drops the whole root |
 | `risk-remote-exec` | error | The body pipes a download straight into a shell (`curl … \| sh`, `iwr … \| iex`) |
 | `risk-secret-exfil` | error / warning | A credential read and a network upload on one line (error), or in one skill on different lines (warning) |
 | `risk-guard-bypass` | error / warning | Turns off a safety check (`--no-verify`, `--dangerously-skip-permissions`, `verify=False`, `chmod 777`) |
@@ -92,7 +94,7 @@ skillock lock examples --harness opencode=2.0.1
 
 The next `skillock check` warns when a file moves. Exit status is 1 when any error is present. `--strict` does the same for warnings.
 
-With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, `.codex`, and `.dsh` skill directories in the current project. `--user` adds the same directories under `$HOME`, plus `$DSH_HOME/skills` when DeepSeek Harness keeps its home elsewhere (default `~/.dsh/skills`). Pass a directory to scan anywhere else, including a local Codex++ install. Inside a scanned directory named `skills`, a flat `<name>.md` is read as a skill as well (the DeepSeek Harness layout): its `name` has to match the file name, while `SKILL.md` still has to match its parent directory.
+With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, `.codex`, and `.dsh` skill directories in the current project. `--user` adds the same directories under `$HOME`, plus `$DSH_HOME/skills` when DeepSeek Harness keeps its home elsewhere (default `~/.dsh/skills`). Pass a directory to scan anywhere else, including a local Codex++ install. Inside a scanned directory named `skills`, a flat `<name>.md` is read as a skill as well (the DeepSeek Harness layout): its `name` has to match the file name, while `SKILL.md` still has to match its parent directory. Project roots are resolved the way DeepSeek Harness does it: the nearest ancestor holding `.git` is scanned as well, so a run from a subdirectory still sees them. `--user` also reads `$DSH_AGENTS_HOME/skills` (default `~/.agents/skills`), and the user DSH root skips its `.system` child. A blank `$DSH_HOME` or `$DSH_AGENTS_HOME` counts as unset, and a leading `~` in either is expanded, the way DeepSeek Harness resolves them.
 
 ## Optimize
 
@@ -302,13 +304,13 @@ PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 
 Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 目前只在 Python 版里。
 
-检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。
+检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。DeepSeek Harness 专属两条警告：`dsh-ignored` 是 DSH 根本不会加载这份文件（frontmatter 用了 `modelInvocable`、`disableModelInvocation`、`userInvocable` 这类旧字段，或 `disable-model-invocation`、`user-invocable` 的值不是布尔）；`dsh-exec-host-limit` 是一个 DSH 根的内容超过单次发现响应能带的大小，exec host 连接上整个根会被丢掉。
 
 安全检查只在 Python 版里：`risk-remote-exec` 把下载直接管道给 shell，`risk-secret-exfil` 读凭据再外传，`risk-guard-bypass` 关掉校验，`risk-instruction-override` 让 agent 忽略上级指令，`risk-conceal` 让 agent 对用户隐瞒，`risk-destructive` 破坏数据。`skillock audit` 只报这一类，有错误级命中时退出码是 1，每条都带文件、行号和原文。文档里写「禁止这样做」的、被引号或反引号包住且上下文说明它是清单或数据的，都不报。`optimize` 会拿掉带错误级风险的技能，`--keep-risky` 可以保留。
 
 版本钉读 `compatibility`，也读以产品名命名的 metadata，例如 `skillock.opencode = ">=2,<3"`。没写比较符的版本只匹配这个前缀，更后面的组件算漂移。DeepSeek Harness 的钉也一样：`dsh`、`deepseek`、`deepseek-harness`、`DeepSeek Harness` 都归一成 `dsh`。token 是预算：4 个 ASCII 字符算 1 个，每个非 ASCII 字符算 1 个，不是模型分词器。启动数更要紧，因为每个 `name` 和 `description` 都会先被加载。
 
-`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。名字叫 `skills` 的被扫目录里，直接放着的 `<name>.md` 也会当成技能读（DeepSeek Harness 的扁平布局）：它的 `name` 要和文件名一致，`SKILL.md` 仍然要跟父目录同名；嵌套在子目录里的 `.md`、隐藏文件和大写开头的文件名都不算。
+`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。名字叫 `skills` 的被扫目录里，直接放着的 `<name>.md` 也会当成技能读（DeepSeek Harness 的扁平布局）：它的 `name` 要和文件名一致，`SKILL.md` 仍然要跟父目录同名；嵌套在子目录里的 `.md`、隐藏文件和大写开头的文件名都不算。项目根按 DeepSeek Harness 的方式解析：向上找到最近一个含 `.git` 的目录一并扫描，所以在子目录里跑也能看到项目根的技能目录。`--user` 还会读 `$DSH_AGENTS_HOME/skills`（默认 `~/.agents/skills`），用户级 DSH 根会跳过 `.system` 子目录。`$DSH_HOME`、`$DSH_AGENTS_HOME` 为空或只有空白时按未设置处理，开头的 `~` 会展开，和 DeepSeek Harness 的解析方式一致。
 
 `skillock optimize` 自动收成一组能一起装的技能。它会拿掉不合规范的清单、重名里多出来的那份、已装版本对不上的钉；钉还是互斥时，拿掉和别人冲突最多的那一个。启动 token 仍超过 `--budget`（默认 4000）时，从 name 和 description 最大的开始拿掉。正文超预算只报告，不改写技能。它不编辑、不删除 `SKILL.md`。`--lock` 把留下的那一组写成锁文件。示例目录加上 `--harness opencode=2.0.1` 的结果是留下 3 个、拿掉 3 个、启动 84 token。`planner` 还在，正文仍然超过激活预算。
 

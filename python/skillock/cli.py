@@ -16,6 +16,7 @@ from skillock.engine import (
     canonical_product,
     diff_lock,
     discover,
+    dsh_exec_host_findings,
     estimate_tokens,
     load_skill,
     local_roots,
@@ -183,6 +184,7 @@ def _collect(cwd, cli):
             roots.extend(user_roots())
         if not roots:
             roots.append(cwd)
+    cli["roots"] = list(roots)
     files = discover(roots)
     return [load_skill(path) for path in files]
 
@@ -288,6 +290,8 @@ def _run(cwd, cli):
     except ImportError as err:
         print(f"skillock: {err}", file=sys.stderr)
         return 2
+    report.findings.extend(dsh_exec_host_findings(cli.get("roots", []), skills, cli["options"].harness))
+    report.findings.sort(key=lambda item: (0 if item.level == "error" else 1, item.code, item.message))
     if cli["read_existing"] and cli["lockfile"].is_file():
         try:
             lock = read_lock(cli["lockfile"])
@@ -518,10 +522,20 @@ hook install writes a git pre-commit that runs `skillock check --strict`
 when SKILL.md files change.
 
 With no paths, skillock scans ./skills, ./examples, and the
-.agents, .claude, .codex, and .dsh skill directories in the
-current project. Add --user to also scan those directories in $HOME,
-plus $DSH_HOME/skills (default ~/.dsh/skills) for DeepSeek Harness.
-If the project has none, the home directories are scanned anyway.
+.agents, .claude, .codex, and .dsh skill directories in the current
+project and in the nearest ancestor that holds .git, the way DeepSeek
+Harness resolves a project root. Add --user to also scan those
+directories in $HOME, plus $DSH_HOME/skills (default ~/.dsh/skills)
+and $DSH_AGENTS_HOME/skills (default ~/.agents/skills) for DeepSeek
+Harness. If the project has none, the home directories are scanned
+anyway.
+
+Two warnings are DeepSeek Harness specific. dsh-ignored means DSH will
+not load the file at all: its frontmatter uses a legacy invocation
+field, or gives disable-model-invocation / user-invocable a value that
+is not a boolean. dsh-exec-host-limit means a DSH root holds more
+skill content than one discovery response can carry, so an exec-host
+connection drops the whole root.
 
 Inside a scanned directory named `skills`, a flat <name>.md is read as a
 skill too (the DeepSeek Harness layout); its name must match the file name.

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use skillock::{
-    analyze, cache_prefix, canonical_product, diff_lock, discover, load_skill, local_roots,
+    analyze, cache_prefix, canonical_product, diff_lock, discover, dsh_exec_host_findings,
+    load_skill, local_roots,
     read_lock, read_lock_meta, render, to_json, user_roots, write_lock, Level, Options, Version,
 };
 
@@ -166,6 +167,15 @@ fn run(cwd: &Path, cli: &Cli) -> ExitCode {
     let files = discover(&roots);
     let skills: Vec<_> = files.iter().map(|path| load_skill(path)).collect();
     let mut report = analyze(&skills, &cli.options);
+    report
+        .findings
+        .extend(dsh_exec_host_findings(&roots, &skills, &cli.options.harness));
+    report.findings.sort_by(|a, b| {
+        a.level
+            .cmp(&b.level)
+            .then(a.code.cmp(b.code))
+            .then(a.message.cmp(&b.message))
+    });
     if cli.read_existing && cli.lockfile.is_file() {
         match read_lock(&cli.lockfile) {
             Ok(lock) => {
@@ -234,9 +244,17 @@ skill entries. Explicit flags override locked values. --no-lock ignores
 locked settings and drift/cache checks.
 
 With no paths, skillock scans ./skills, ./examples, and the
-.agents, .claude, and .codex skill directories in the
-current project. Add --user to also scan those directories in $HOME.
-If the project has none, the home directories are scanned anyway.
+.agents, .claude, .codex, and .dsh skill directories in the current
+project and in the nearest ancestor that holds .git, the way DeepSeek
+Harness resolves a project root. Add --user to also scan those
+directories in $HOME, plus $DSH_HOME/skills (default ~/.dsh/skills)
+and $DSH_AGENTS_HOME/skills (default ~/.agents/skills) for DeepSeek
+Harness. If the project has none, the home directories are scanned
+anyway.
+
+Two warnings are DeepSeek Harness specific: dsh-ignored (DSH will not
+load the file) and dsh-exec-host-limit (a DSH root is too large to
+survive an exec-host connection).
 
 Options:
   --harness name=version[,name=version...]

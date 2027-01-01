@@ -17,7 +17,9 @@ mod graph;
 mod pins;
 mod sha256;
 
-pub use discover::{discover, home_dir, local_roots, user_roots};
+pub use discover::{
+    agents_user_root, discover, dsh_user_root, home_dir, local_roots, project_root, user_roots,
+};
 pub use pins::{canonical_product, Version};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +56,8 @@ pub struct LoadedSkill {
     pub sha256: String,
     pub parse_errors: Vec<String>,
     pub parse_warnings: Vec<String>,
+    /// Why DeepSeek Harness would ignore this file altogether.
+    pub dsh_ignored: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +153,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
                 sha256: String::new(),
                 parse_errors: vec![format!("unreadable: {err}")],
                 parse_warnings: Vec::new(),
+                dsh_ignored: Vec::new(),
             };
         }
     };
@@ -167,6 +172,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
                 sha256: sha,
                 parse_errors: vec!["file is not UTF-8".into()],
                 parse_warnings: Vec::new(),
+                dsh_ignored: Vec::new(),
             };
         }
     };
@@ -182,6 +188,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
             sha256: sha,
             parse_errors: doc.errors,
             parse_warnings: doc.warnings,
+            dsh_ignored: doc.dsh_ignored,
         },
         Err(err) => LoadedSkill {
             path: path.to_path_buf(),
@@ -194,6 +201,7 @@ pub fn load_skill(path: &Path) -> LoadedSkill {
             sha256: sha,
             parse_errors: vec![err],
             parse_warnings: Vec::new(),
+            dsh_ignored: Vec::new(),
         },
     }
 }
@@ -706,6 +714,16 @@ fn validate_spec(skill: &LoadedSkill, findings: &mut Vec<Finding>) {
             });
         }
     }
+    for reason in &skill.dsh_ignored {
+        findings.push(Finding {
+            level: Level::Warning,
+            code: "dsh-ignored",
+            message: format!(
+                "{}: DeepSeek Harness ignores this skill: {reason}",
+                display_path(&skill.path)
+            ),
+        });
+    }
 }
 
 /// Where the skill name has to come from: the directory for SKILL.md, the
@@ -955,6 +973,123 @@ fn escape_json(value: &str) -> String {
     out
 }
 
+// The smallest message size a DeepSeek Harness exec-host connection accepts.
+// Discovery over such a connection answers with every skill file of a root, so
+// a root above this budget is dropped as a whole.
+const DSH_EXEC_HOST_MESSAGE_BYTES: usize = 64 * 1024;
+const DSH_ENTRY_OVERHEAD_UNITS: usize = 128;
+
+/// Whether DeepSeek Harness reads this root: a DSH or agents root, or a run pinned to dsh.
+fn is_dsh_root(root: &Path, harness: &BTreeMap<String, Version>) -> bool {
+    if harness.contains_key("dsh") {
+        return true;
+    }
+    for user in [discover::dsh_user_root(), discover::agents_user_root()]
+        .into_iter()
+        .flatten()
+    {
+        if discover::same_path(root, &user) {
+            return true;
+        }
+    }
+    root.parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .map(|name| name == ".dsh" || name == ".agents")
+        .unwrap_or(false)
+}
+
+fn within(root: &Path, path: &Path) -> bool {
+    let base = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    target == base || target.starts_with(&base)
+}
+
+fn entry_directory(root: &Path, path: &Path) -> PathBuf {
+    if path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
+        path.parent().unwrap_or(root).to_path_buf()
+    } else {
+        root.to_path_buf()
+    }
+}
+
+/// Warn when a DeepSeek Harness root would be dropped on an exec-host connection.
+///
+/// Discovery over an exec host answers with every skill file of a root in one
+/// message. The smallest accepted message is 64 KiB, which leaves
+/// (65536 - 4096) / 2 units for paths, contents and a per-entry overhead. Above
+/// that the whole root fails, so no skill in it is offered.
+pub fn dsh_exec_host_findings(
+    roots: &[PathBuf],
+    skills: &[LoadedSkill],
+    harness: &BTreeMap<String, Version>,
+) -> Vec<Finding> {
+    let limit = (DSH_EXEC_HOST_MESSAGE_BYTES - 4096) / 2;
+    let mut findings = Vec::new();
+    for root in roots {
+        if !is_dsh_root(root, harness) {
+            continue;
+        }
+        let entries: Vec<&LoadedSkill> = skills
+            .iter()
+            .filter(|skill| within(root, &skill.path))
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        let mut approx = 0usize;
+        for skill in &entries {
+            let size = fs::metadata(&skill.path)
+                .map(|meta| meta.len() as usize)
+                .unwrap_or(0);
+            let locator = skill.path.to_string_lossy().chars().count();
+            let directory = entry_directory(root, &skill.path)
+                .to_string_lossy()
+                .chars()
+                .count();
+            approx += size + locator * 2 + directory + DSH_ENTRY_OVERHEAD_UNITS;
+        }
+        if approx <= limit {
+            continue;
+        }
+        let mut total = 0usize;
+        let mut largest = (String::new(), 0usize);
+        for skill in &entries {
+            let content = fs::read_to_string(&skill.path).unwrap_or_default();
+            let locator = skill.path.to_string_lossy().to_string();
+            let directory = entry_directory(root, &skill.path)
+                .to_string_lossy()
+                .to_string();
+            let resolved = fs::canonicalize(&skill.path)
+                .unwrap_or_else(|_| skill.path.clone())
+                .to_string_lossy()
+                .chars()
+                .count();
+            let units = locator.chars().count()
+                + directory.chars().count()
+                + resolved
+                + content.chars().count()
+                + DSH_ENTRY_OVERHEAD_UNITS;
+            total += units;
+            if units > largest.1 {
+                largest = (locator, units);
+            }
+        }
+        if total > limit {
+            findings.push(Finding {
+                level: Level::Warning,
+                code: "dsh-exec-host-limit",
+                message: format!(
+                    "{}: {total} units of skill content exceed the {limit}-unit discovery response limit; on a DeepSeek Harness exec-host connection with the minimum 64 KiB message size the whole root is dropped (largest: {})",
+                    display_path(root),
+                    largest.0
+                ),
+            });
+        }
+    }
+    findings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,6 +1114,7 @@ mod tests {
             sha256: String::new(),
             parse_errors: Vec::new(),
             parse_warnings: Vec::new(),
+            dsh_ignored: Vec::new(),
         };
         let mut opts = Options::default();
         opts.startup_budget = 1;
@@ -1000,6 +1136,7 @@ mod tests {
             sha256: format!("sha-{name}"),
             parse_errors: Vec::new(),
             parse_warnings: Vec::new(),
+            dsh_ignored: Vec::new(),
         };
         let skills = vec![
             make("aaa", "opencode >=2", "short".into()),
@@ -1040,6 +1177,7 @@ mod tests {
                 sha256: format!("sha-{name}"),
                 parse_errors: Vec::new(),
                 parse_warnings: Vec::new(),
+                dsh_ignored: Vec::new(),
             })
             .collect();
         let report = analyze(&skills, &Options::default());
@@ -1075,6 +1213,7 @@ mod tests {
             sha256: "sha-aaa".into(),
             parse_errors: Vec::new(),
             parse_warnings: Vec::new(),
+            dsh_ignored: Vec::new(),
         };
         let mut opts = Options::default();
         opts.harness

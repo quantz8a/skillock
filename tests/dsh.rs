@@ -1,9 +1,16 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use skillock::{
-    analyze, canonical_product, discover, load_skill, local_roots, user_roots, Options, Version,
+    agents_user_root, analyze, canonical_product, discover, dsh_exec_host_findings, dsh_user_root,
+    load_skill, local_roots, user_roots, Options, Version,
 };
+
+/// Tests that change DSH environment variables take this lock, so a concurrent
+/// discovery cannot read a half-set environment.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("skillock-dsh-{}-{tag}", std::process::id()));
@@ -40,6 +47,7 @@ fn project_dsh_skills_root_is_scanned() {
 
 #[test]
 fn user_roots_follow_dsh_home() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let root = temp_root("user");
     let dsh_home = root.join("dsh-home");
     fs::create_dir_all(dsh_home.join("skills/alpha")).expect("skill dir");
@@ -151,4 +159,237 @@ fn directory_layout_still_checks_the_parent_directory() {
         finding.message
     );
     let _ = fs::remove_dir_all(&root);
+}
+#[test]
+fn local_roots_reach_the_git_root_from_a_subdirectory() {
+    let root = temp_root("git-root");
+    fs::create_dir_all(root.join(".git")).expect("git dir");
+    let skills = root.join(".dsh/skills");
+    fs::create_dir_all(&skills).expect("skills dir");
+    fs::write(
+        skills.join("alpha.md"),
+        "---\nname: alpha\ndescription: d\n---\n\nbody\n",
+    )
+    .expect("write");
+    let roots = local_roots(&root.join("sub"));
+    assert!(roots.contains(&skills), "{roots:?}");
+    let again = local_roots(&root);
+    assert_eq!(
+        again.iter().filter(|path| **path == skills).count(),
+        1,
+        "{again:?}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn user_roots_follow_dsh_agents_home() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = temp_root("agents-home");
+    let agents_home = root.join("agents-home");
+    fs::create_dir_all(agents_home.join("skills/alpha")).expect("skills dir");
+    let previous = std::env::var_os("DSH_AGENTS_HOME");
+    std::env::set_var("DSH_AGENTS_HOME", &agents_home);
+    let roots = user_roots();
+    match previous {
+        Some(value) => std::env::set_var("DSH_AGENTS_HOME", value),
+        None => std::env::remove_var("DSH_AGENTS_HOME"),
+    }
+    assert!(roots.contains(&agents_home.join("skills")), "{roots:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_user_dsh_root_skips_its_system_child() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = temp_root("system");
+    let dsh_home = root.join("dsh-home");
+    let skills = dsh_home.join("skills");
+    fs::create_dir_all(skills.join(".system/sys")).expect("system dir");
+    fs::write(
+        skills.join("alpha.md"),
+        "---\nname: alpha\ndescription: d\n---\n\nbody\n",
+    )
+    .expect("write");
+    fs::write(
+        skills.join(".system/sys/SKILL.md"),
+        "---\nname: sys\ndescription: d\n---\n\nbody\n",
+    )
+    .expect("write");
+    let project = root.join("proj/.dsh/skills");
+    fs::create_dir_all(project.join(".system/sys")).expect("project system dir");
+    fs::write(
+        project.join(".system/sys/SKILL.md"),
+        "---\nname: sys\ndescription: d\n---\n\nbody\n",
+    )
+    .expect("write");
+    let previous = std::env::var_os("DSH_HOME");
+    std::env::set_var("DSH_HOME", &dsh_home);
+    let user_found = discover(&[skills.clone()]);
+    let project_found = discover(&[project.clone()]);
+    match previous {
+        Some(value) => std::env::set_var("DSH_HOME", value),
+        None => std::env::remove_var("DSH_HOME"),
+    }
+    assert_eq!(user_found, vec![skills.join("alpha.md")]);
+    assert_eq!(project_found, vec![project.join(".system/sys/SKILL.md")]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_invocation_field_dsh_rejects_makes_dsh_ignore_the_skill() {
+    let root = temp_root("invocation");
+    let legacy = root.join("alpha.md");
+    fs::write(
+        &legacy,
+        "---\nname: alpha\ndescription: d\nmodelInvocable: true\n---\n\nbody\n",
+    )
+    .expect("write");
+    let report = analyze(&[load_skill(&legacy)], &Options::default());
+    assert!(
+        report.findings.iter().any(|f| f.code == "dsh-ignored"),
+        "{}",
+        skillock::render(&report)
+    );
+    let bad = root.join("beta.md");
+    fs::write(
+        &bad,
+        "---\nname: beta\ndescription: d\nuser-invocable: maybe\n---\n\nbody\n",
+    )
+    .expect("write");
+    let bad_report = analyze(&[load_skill(&bad)], &Options::default());
+    assert!(bad_report.findings.iter().any(|f| f.code == "dsh-ignored"));
+    let good = root.join("gamma.md");
+    fs::write(
+        &good,
+        "---\nname: gamma\ndescription: d\ndisable-model-invocation: true\n---\n\nbody\n",
+    )
+    .expect("write");
+    let good_report = analyze(&[load_skill(&good)], &Options::default());
+    assert!(!good_report.findings.iter().any(|f| f.code == "dsh-ignored"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_large_dsh_root_warns_about_the_exec_host_limit() {
+    let root = temp_root("limit");
+    let skills = root.join("proj/.dsh/skills");
+    fs::create_dir_all(&skills).expect("skills dir");
+    let body = "x".repeat(40_000);
+    let path = skills.join("huge.md");
+    fs::write(
+        &path,
+        format!("---\nname: huge\ndescription: d\n---\n\n{body}\n"),
+    )
+    .expect("write");
+    let loaded = vec![load_skill(&path)];
+    let findings = dsh_exec_host_findings(&[skills.clone()], &loaded, &BTreeMap::new());
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "dsh-exec-host-limit");
+    assert!(findings[0].message.contains("the whole root is dropped"));
+
+    let plain = root.join("skills");
+    fs::create_dir_all(&plain).expect("plain dir");
+    let plain_path = plain.join("huge.md");
+    fs::write(
+        &plain_path,
+        format!("---\nname: huge\ndescription: d\n---\n\n{body}\n"),
+    )
+    .expect("write");
+    let plain_loaded = vec![load_skill(&plain_path)];
+    assert!(dsh_exec_host_findings(&[plain.clone()], &plain_loaded, &BTreeMap::new()).is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+#[test]
+fn the_user_agents_root_warns_about_the_exec_host_limit() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = temp_root("agents-limit");
+    let agents_home = root.join("agents-home");
+    let skills = agents_home.join("skills");
+    fs::create_dir_all(&skills).expect("skills dir");
+    let body = "x".repeat(40_000);
+    let path = skills.join("huge.md");
+    fs::write(
+        &path,
+        format!("---\nname: huge\ndescription: d\n---\n\n{body}\n"),
+    )
+    .expect("write");
+    let previous = std::env::var_os("DSH_AGENTS_HOME");
+    std::env::set_var("DSH_AGENTS_HOME", &agents_home);
+    let findings = dsh_exec_host_findings(&[skills.clone()], &[load_skill(&path)], &BTreeMap::new());
+    match previous {
+        Some(value) => std::env::set_var("DSH_AGENTS_HOME", value),
+        None => std::env::remove_var("DSH_AGENTS_HOME"),
+    }
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "dsh-exec-host-limit");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_blank_home_override_falls_back_to_the_default() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = temp_root("blank-home");
+    fs::create_dir_all(root.join(".dsh/skills")).expect("dsh skills");
+    fs::create_dir_all(root.join(".agents/skills")).expect("agents skills");
+    let previous = [
+        ("HOME", std::env::var_os("HOME")),
+        ("DSH_HOME", std::env::var_os("DSH_HOME")),
+        ("DSH_AGENTS_HOME", std::env::var_os("DSH_AGENTS_HOME")),
+    ];
+    std::env::set_var("HOME", &root);
+    for blank in ["", "   "] {
+        std::env::set_var("DSH_HOME", blank);
+        std::env::set_var("DSH_AGENTS_HOME", blank);
+        let roots = user_roots();
+        assert!(roots.contains(&root.join(".dsh/skills")), "{blank}: {roots:?}");
+        assert!(roots.contains(&root.join(".agents/skills")), "{blank}: {roots:?}");
+        assert!(roots.iter().all(|path| path.is_absolute()), "{blank}: {roots:?}");
+    }
+    for (name, value) in previous {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_tilde_home_override_expands_against_the_home() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let root = temp_root("tilde-home");
+    let previous = [
+        ("HOME", std::env::var_os("HOME")),
+        ("DSH_HOME", std::env::var_os("DSH_HOME")),
+        ("DSH_AGENTS_HOME", std::env::var_os("DSH_AGENTS_HOME")),
+    ];
+    std::env::set_var("HOME", &root);
+    std::env::set_var("DSH_HOME", "~/custom");
+    std::env::set_var("DSH_AGENTS_HOME", "~\\agents");
+    let dsh = dsh_user_root();
+    let agents = agents_user_root();
+    for (name, value) in previous {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+    assert_eq!(dsh, Some(root.join("custom/skills")));
+    assert_eq!(agents, Some(root.join("agents/skills")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_relative_home_override_resolves_against_the_working_directory() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let previous = std::env::var_os("DSH_HOME");
+    std::env::set_var("DSH_HOME", "relhome");
+    let dsh = dsh_user_root();
+    match previous {
+        Some(value) => std::env::set_var("DSH_HOME", value),
+        None => std::env::remove_var("DSH_HOME"),
+    }
+    let cwd = std::env::current_dir().expect("cwd");
+    assert_eq!(dsh, Some(cwd.join("relhome/skills")));
 }

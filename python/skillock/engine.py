@@ -34,6 +34,18 @@ STOPWORDS = {
 
 SKIP_DIRS = {".git", "target", "node_modules"}
 
+# DeepSeek Harness ignores a whole skill file when its frontmatter uses one of
+# these legacy invocation fields, or gives a current one a non-boolean value.
+DSH_LEGACY_INVOCATION_KEYS = ("disableModelInvocation", "modelInvocable", "userInvocable")
+DSH_INVOCATION_KEYS = ("disable-model-invocation", "user-invocable")
+DSH_BOOLEAN_VALUES = {"true", "false", "1", "0", "yes", "no", "on", "off"}
+
+# The smallest message size a DeepSeek Harness exec-host connection accepts.
+# Discovery over such a connection answers with every skill file of a root, so
+# a root above this budget is dropped as a whole.
+DSH_EXEC_HOST_MESSAGE_BYTES = 64 * 1024
+DSH_ENTRY_OVERHEAD_UNITS = 128
+
 
 @dataclass
 class Version:
@@ -304,6 +316,7 @@ class Frontmatter:
     errors: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     body_line: int = 1
+    dsh_ignored: list = field(default_factory=list)
 
 
 def parse_document(raw):
@@ -358,6 +371,12 @@ def _parse_frontmatter(front):
         if key in seen:
             doc.errors.append(f"duplicate field `{key}`")
         seen.add(key)
+        if key in DSH_LEGACY_INVOCATION_KEYS:
+            doc.dsh_ignored.append(
+                f"frontmatter field `{key}` is unsupported; use `disable-model-invocation` or `user-invocable`"
+            )
+        elif key in DSH_INVOCATION_KEYS and _unquote(value).strip().lower() not in DSH_BOOLEAN_VALUES:
+            doc.dsh_ignored.append(f"frontmatter field `{key}` must be a boolean")
         if value in {">", ">-", ">+", "|", "|-", "|+"}:
             text, i = _read_block(lines, i + 1, value.startswith(">"))
             _assign(doc, key, text)
@@ -549,6 +568,7 @@ class Skill:
     parse_warnings: list
     allowed_tools: list = field(default_factory=list)
     body_line: int = 1
+    dsh_ignored: list = field(default_factory=list)
 
 
 @dataclass
@@ -596,16 +616,26 @@ class Options:
 def discover(roots):
     found = []
     seen = set()
+    user_dsh = dsh_user_root()
     for root in roots:
         root = Path(root)
         if root.is_file():
             if root.name == "SKILL.md" or _is_flat_skill(root):
                 _push(root, found, seen)
             continue
-        _walk(root, 0, found, seen)
+        # The user DSH root keeps its built-in .system child out of the catalog.
+        skip_system = user_dsh is not None and _resolved(root) == _resolved(user_dsh)
+        _walk(root, 0, found, seen, skip_system)
         _flat_skills(root, found, seen)
     found.sort()
     return found
+
+
+def _resolved(path):
+    try:
+        return Path(path).resolve()
+    except OSError:
+        return Path(path)
 
 
 def _is_flat_skill(path):
@@ -637,7 +667,7 @@ def _flat_skills(root, found, seen):
             _push(path, found, seen)
 
 
-def _walk(directory, depth, found, seen):
+def _walk(directory, depth, found, seen, skip_system=False):
     if depth > 8 or not directory.is_dir():
         return
     try:
@@ -647,8 +677,10 @@ def _walk(directory, depth, found, seen):
     for path in entries:
         if path.name in SKIP_DIRS or path.is_symlink():
             continue
+        if depth == 0 and skip_system and path.name == ".system":
+            continue
         if path.is_dir():
-            _walk(path, depth + 1, found, seen)
+            _walk(path, depth + 1, found, seen, False)
         elif path.name == "SKILL.md":
             _push(path, found, seen)
 
@@ -663,30 +695,185 @@ def _push(path, found, seen):
         found.append(path)
 
 
+PROJECT_ROOTS = (".agents/skills", ".claude/skills", ".codex/skills", ".dsh/skills", "skills", "examples")
+
+
+def project_root(cwd):
+    """Nearest ancestor containing `.git`, or None when there is none.
+
+    DeepSeek Harness resolves the project root this way, so a run from a
+    subdirectory still has to see the project's skill roots.
+    """
+    current = Path(cwd).absolute()
+    while True:
+        if (current / ".git").exists():
+            return current
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
 def local_roots(cwd):
+    """Project skill roots under `cwd` and under the nearest `.git` ancestor."""
     roots = []
-    for rel in (".agents/skills", ".claude/skills", ".codex/skills", ".dsh/skills", "skills", "examples"):
-        path = Path(cwd) / rel
-        if path.is_dir():
-            roots.append(path)
+    seen = set()
+    bases = [Path(cwd)]
+    root = project_root(cwd)
+    if root is not None and _resolved(root) != _resolved(Path(cwd)):
+        bases.append(root)
+    for base in bases:
+        for rel in PROJECT_ROOTS:
+            path = base / rel
+            if not path.is_dir():
+                continue
+            key = _resolved(path)
+            if key not in seen:
+                seen.add(key)
+                roots.append(path)
     return roots
+
+
+def _home():
+    """The OS home directory, or None when it is unset or blank."""
+    for name in ("HOME", "USERPROFILE"):
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value
+    return None
+
+
+def _home_env(name):
+    """A home override from the environment, or None when it is unset or blank.
+
+    DeepSeek Harness treats an empty or whitespace-only override as unset and
+    expands a leading `~` against the OS home, so a blank value never turns
+    into a relative root under the current directory.
+    """
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return None
+    home = _home()
+    if home and value == "~":
+        value = home
+    elif home and value[:2] in ("~/", "~\\"):
+        value = str(Path(home) / value[2:])
+    return os.path.abspath(value)
+
+
+def dsh_user_root():
+    """`$DSH_HOME/skills` (default `~/.dsh/skills`), or None without a home."""
+    home = _home()
+    dsh_home = _home_env("DSH_HOME") or (str(Path(home) / ".dsh") if home else None)
+    return Path(dsh_home) / "skills" if dsh_home else None
+
+
+def agents_user_root():
+    """`$DSH_AGENTS_HOME/skills` (default `~/.agents/skills`), or None without a home."""
+    home = _home()
+    agents_home = _home_env("DSH_AGENTS_HOME") or (str(Path(home) / ".agents") if home else None)
+    return Path(agents_home) / "skills" if agents_home else None
 
 
 def user_roots():
-    home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
+    home = _home()
     roots = []
+    seen = set()
+
+    def add(path):
+        if path.is_dir():
+            key = _resolved(path)
+            if key not in seen:
+                seen.add(key)
+                roots.append(path)
+
     if home:
         for rel in (".agents/skills", ".claude/skills", ".codex/skills"):
-            path = Path(home) / rel
-            if path.is_dir():
-                roots.append(path)
-    # DeepSeek Harness keeps user skills in $DSH_HOME/skills (default ~/.dsh/skills).
-    dsh_home = os.environ.get("DSH_HOME") or (str(Path(home) / ".dsh") if home else None)
-    if dsh_home:
-        path = Path(dsh_home) / "skills"
-        if path.is_dir():
-            roots.append(path)
+            add(Path(home) / rel)
+    # DeepSeek Harness keeps user skills in $DSH_HOME/skills and $DSH_AGENTS_HOME/skills.
+    for path in (dsh_user_root(), agents_user_root()):
+        if path is not None:
+            add(path)
     return roots
+
+
+def _is_dsh_root(root, harness=None):
+    """Whether DeepSeek Harness reads this root: a DSH or agents root, or a run pinned to dsh."""
+    if harness and "dsh" in harness:
+        return True
+    for candidate in (dsh_user_root(), agents_user_root()):
+        if candidate is not None and _resolved(root) == _resolved(candidate):
+            return True
+    return Path(root).parent.name in (".dsh", ".agents")
+
+
+def _within(root, path):
+    try:
+        resolved = _resolved(path)
+        base = _resolved(root)
+    except OSError:
+        return False
+    return resolved == base or base in resolved.parents
+
+
+def dsh_exec_host_findings(roots, skills, harness=None):
+    """Warn when a DeepSeek Harness root would be dropped on an exec-host connection.
+
+    Discovery over an exec host answers with every skill file of a root in one
+    message. The smallest accepted message is 64 KiB, which leaves
+    (65536 - 4096) / 2 units for paths, contents and a per-entry overhead. Above
+    that the whole root fails, so no skill in it is offered.
+    """
+    limit = (DSH_EXEC_HOST_MESSAGE_BYTES - 4096) // 2
+    findings = []
+    for root in roots:
+        root = Path(root)
+        if not _is_dsh_root(root, harness):
+            continue
+        entries = [skill for skill in skills if _within(root, skill.path)]
+        if not entries:
+            continue
+        approx = 0
+        for skill in entries:
+            try:
+                size = skill.path.stat().st_size
+            except OSError:
+                size = 0
+            locator = str(skill.path)
+            directory = str(skill.path.parent if skill.path.name == "SKILL.md" else root)
+            approx += size + len(locator) * 2 + len(directory) + DSH_ENTRY_OVERHEAD_UNITS
+        if approx <= limit:
+            continue
+        total = 0
+        largest = ("", 0)
+        for skill in entries:
+            try:
+                content = skill.path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                content = ""
+            locator = str(skill.path)
+            directory = str(skill.path.parent if skill.path.name == "SKILL.md" else root)
+            units = (
+                len(locator)
+                + len(directory)
+                + len(str(_resolved(skill.path)))
+                + len(content)
+                + DSH_ENTRY_OVERHEAD_UNITS
+            )
+            total += units
+            if units > largest[1]:
+                largest = (locator, units)
+        if total > limit:
+            findings.append(
+                Finding(
+                    "warning",
+                    "dsh-exec-host-limit",
+                    f"{_display(root)}: {total} units of skill content exceed the {limit}-unit discovery "
+                    f"response limit; on a DeepSeek Harness exec-host connection with the minimum 64 KiB "
+                    f"message size the whole root is dropped (largest: {largest[0]})",
+                )
+            )
+    return findings
 
 
 def load_skill(path):
@@ -716,6 +903,7 @@ def load_skill(path):
         doc.warnings,
         list(doc.allowed_tools),
         doc.body_line,
+        list(getattr(doc, "dsh_ignored", [])),
     )
 
 
@@ -870,6 +1058,14 @@ def _validate(skill, findings):
                 "error",
                 "spec-compatibility",
                 f"{_label(skill)}: compatibility must be 1-500 characters when present",
+            )
+        )
+    for reason in getattr(skill, "dsh_ignored", []):
+        findings.append(
+            Finding(
+                "warning",
+                "dsh-ignored",
+                f"{_display(skill.path)}: DeepSeek Harness ignores this skill: {reason}",
             )
         )
 

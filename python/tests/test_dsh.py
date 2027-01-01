@@ -12,9 +12,12 @@ from unittest import mock
 from skillock.engine import (
     Options,
     Version,
+    agents_user_root,
     analyze,
     canonical_product,
     discover,
+    dsh_exec_host_findings,
+    dsh_user_root,
     load_skill,
     local_roots,
     pins_from_metadata,
@@ -176,6 +179,192 @@ class FlatLayoutTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertEqual([skill["name"] for skill in payload["skills"]], ["alpha"])
         self.assertEqual(payload["findings"], [])
+
+
+class ProjectRootTests(unittest.TestCase):
+    def test_roots_reach_the_git_root_from_a_subdirectory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            write(root / ".dsh" / "skills" / "alpha.md", "alpha")
+            roots = local_roots(root / "sub")
+        self.assertIn(root / ".dsh" / "skills", roots)
+
+    def test_a_root_is_listed_once_when_cwd_is_the_git_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            write(root / ".dsh" / "skills" / "alpha.md", "alpha")
+            roots = local_roots(root)
+        self.assertEqual(roots.count(root / ".dsh" / "skills"), 1)
+
+
+class AgentsHomeTests(unittest.TestCase):
+    def test_user_roots_follow_dsh_agents_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            agents_home = Path(tmp) / "agents-home"
+            (agents_home / "skills" / "alpha").mkdir(parents=True)
+            env = dict(os.environ, DSH_AGENTS_HOME=str(agents_home), HOME=tmp, USERPROFILE=tmp)
+            env.pop("DSH_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                roots = user_roots()
+        self.assertIn(agents_home / "skills", roots)
+
+    def test_agents_home_equal_to_the_default_is_listed_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".agents" / "skills").mkdir(parents=True)
+            env = dict(os.environ, DSH_AGENTS_HOME=str(home / ".agents"), HOME=tmp, USERPROFILE=tmp)
+            env.pop("DSH_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                roots = user_roots()
+        self.assertEqual(len(roots), 1)
+
+
+class HomeOverrideTests(unittest.TestCase):
+    """DeepSeek Harness treats a blank override as unset and expands a leading `~`."""
+
+    def test_a_blank_override_falls_back_to_the_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".dsh" / "skills").mkdir(parents=True)
+            (home / ".agents" / "skills").mkdir(parents=True)
+            for blank in ("", "   "):
+                env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, DSH_HOME=blank, DSH_AGENTS_HOME=blank)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    roots = user_roots()
+                self.assertIn(home / ".dsh" / "skills", roots, blank)
+                self.assertIn(home / ".agents" / "skills", roots, blank)
+                self.assertTrue(all(path.is_absolute() for path in roots), blank)
+
+    def test_a_tilde_override_expands_against_the_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, DSH_HOME="~/custom", DSH_AGENTS_HOME="~\\agents")
+            with mock.patch.dict(os.environ, env, clear=True):
+                dsh = dsh_user_root()
+                agents = agents_user_root()
+        self.assertEqual(dsh, Path(tmp) / "custom" / "skills")
+        self.assertEqual(agents, Path(tmp) / "agents" / "skills")
+
+    def test_a_relative_override_resolves_against_the_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, DSH_HOME="relhome")
+            env.pop("DSH_AGENTS_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+                "os.getcwd", return_value=tmp
+            ):
+                dsh = dsh_user_root()
+        self.assertEqual(dsh, Path(tmp) / "relhome" / "skills")
+
+
+class SystemDirTests(unittest.TestCase):
+    def test_the_user_dsh_root_skips_its_system_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "dsh-home" / "skills"
+            write(skills / "alpha.md", "alpha")
+            write(skills / ".system" / "sys" / "SKILL.md", "sys")
+            env = dict(os.environ, DSH_HOME=str(skills.parent), HOME=tmp, USERPROFILE=tmp)
+            with mock.patch.dict(os.environ, env, clear=True):
+                found = discover([skills])
+        self.assertEqual([path.name for path in found], ["alpha.md"])
+
+    def test_a_project_root_keeps_its_system_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "proj" / ".dsh" / "skills"
+            write(skills / ".system" / "sys" / "SKILL.md", "sys")
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
+            env.pop("DSH_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                found = discover([skills])
+        self.assertEqual([path.name for path in found], ["SKILL.md"])
+
+
+class InvocationFieldTests(unittest.TestCase):
+    def _codes(self, frontmatter):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "alpha.md"
+            path.write_text(frontmatter, encoding="utf-8")
+            report = analyze([load_skill(path)], Options())
+        return {item.code for item in report.findings}
+
+    def test_a_legacy_field_makes_dsh_ignore_the_skill(self):
+        for field in ("modelInvocable: true", "disableModelInvocation: false", "userInvocable: true"):
+            codes = self._codes("---\nname: alpha\ndescription: d\n" + field + "\n---\n\nbody\n")
+            self.assertIn("dsh-ignored", codes, field)
+
+    def test_a_non_boolean_value_makes_dsh_ignore_the_skill(self):
+        codes = self._codes("---\nname: alpha\ndescription: d\nuser-invocable: maybe\n---\n\nbody\n")
+        self.assertIn("dsh-ignored", codes)
+
+    def test_boolean_values_are_accepted(self):
+        for value in ("true", "false", "1", "0", "yes", "no", "on", "off", '"true"'):
+            codes = self._codes("---\nname: alpha\ndescription: d\ndisable-model-invocation: " + value + "\n---\n\nbody\n")
+            self.assertNotIn("dsh-ignored", codes, value)
+
+
+class ExecHostLimitTests(unittest.TestCase):
+    def _skill(self, tmp, size):
+        skills = Path(tmp) / "proj" / ".dsh" / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        path = skills / "huge.md"
+        path.write_text("---\nname: huge\ndescription: d\n---\n\n" + "x" * size + "\n", encoding="utf-8")
+        return skills, load_skill(path)
+
+    def test_a_large_dsh_root_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills, skill = self._skill(tmp, 40000)
+            findings = dsh_exec_host_findings([skills], [skill])
+        self.assertEqual([item.code for item in findings], ["dsh-exec-host-limit"])
+        self.assertIn("the whole root is dropped", findings[0].message)
+
+    def test_a_small_dsh_root_is_quiet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills, skill = self._skill(tmp, 100)
+            findings = dsh_exec_host_findings([skills], [skill])
+        self.assertEqual(findings, [])
+
+    def test_a_plain_root_warns_only_when_pinned_to_dsh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            root.mkdir(parents=True)
+            path = root / "huge.md"
+            path.write_text("---\nname: huge\ndescription: d\n---\n\n" + "x" * 40000 + "\n", encoding="utf-8")
+            skill = load_skill(path)
+            quiet = dsh_exec_host_findings([root], [skill])
+            loud = dsh_exec_host_findings([root], [skill], {"dsh": Version.parse("0.2")})
+        self.assertEqual(quiet, [])
+        self.assertEqual([item.code for item in loud], ["dsh-exec-host-limit"])
+
+    def test_the_user_agents_root_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "agents-home" / "skills"
+            skills.mkdir(parents=True)
+            path = skills / "huge.md"
+            path.write_text("---\nname: huge\ndescription: d\n---\n\n" + "x" * 40000 + "\n", encoding="utf-8")
+            env = dict(os.environ, DSH_AGENTS_HOME=str(skills.parent), HOME=tmp, USERPROFILE=tmp)
+            env.pop("DSH_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True):
+                findings = dsh_exec_host_findings([skills], [load_skill(path)])
+        self.assertEqual([item.code for item in findings], ["dsh-exec-host-limit"])
+
+    def test_the_cli_reports_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "proj"
+            skills = project / ".dsh" / "skills"
+            skills.mkdir(parents=True)
+            (skills / "huge.md").write_text(
+                "---\nname: huge\ndescription: d\n---\n\n" + "x" * 40000 + "\n", encoding="utf-8"
+            )
+            env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+            result = subprocess.run(
+                [sys.executable, "-m", "skillock", "check", "--json"],
+                cwd=project,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+        payload = json.loads(result.stdout)
+        self.assertIn("dsh-exec-host-limit", {item["code"] for item in payload["findings"]})
 
 
 if __name__ == "__main__":

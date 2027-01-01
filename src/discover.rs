@@ -4,9 +4,19 @@ use std::path::{Path, PathBuf};
 
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
+const PROJECT_ROOTS: &[&str] = &[
+    ".agents/skills",
+    ".claude/skills",
+    ".codex/skills",
+    ".dsh/skills",
+    "skills",
+    "examples",
+];
+
 pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
+    let user_dsh = dsh_user_root();
     for root in roots {
         if root.is_file() {
             if is_skill_file(root) {
@@ -14,11 +24,19 @@ pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
             }
             continue;
         }
-        walk(root, 0, &mut found, &mut seen);
+        // The user DSH root keeps its built-in .system child out of the catalog.
+        let skip_system = matches!(user_dsh.as_ref(), Some(user) if same_path(root, user));
+        walk(root, 0, &mut found, &mut seen, skip_system);
         flat_skills(root, &mut found, &mut seen);
     }
     found.sort();
     found
+}
+
+pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
+    let a = fs::canonicalize(left).unwrap_or_else(|_| left.to_path_buf());
+    let b = fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
+    a == b
 }
 
 fn is_skill_file(path: &Path) -> bool {
@@ -78,7 +96,13 @@ fn flat_skills(root: &Path, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBu
     }
 }
 
-fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>) {
+fn walk(
+    dir: &Path,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+    seen: &mut BTreeSet<PathBuf>,
+    skip_system: bool,
+) {
     if depth > 8 {
         return;
     }
@@ -100,8 +124,11 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<
         if file_type.is_symlink() {
             continue;
         }
+        if depth == 0 && skip_system && name == ".system" {
+            continue;
+        }
         if file_type.is_dir() {
-            walk(&path, depth + 1, found, seen);
+            walk(&path, depth + 1, found, seen, false);
         } else if name == "SKILL.md" {
             push_file(&path, found, seen);
         }
@@ -115,46 +142,119 @@ fn push_file(path: &Path, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>
     }
 }
 
-pub fn local_roots(cwd: &Path) -> Vec<PathBuf> {
-    [
-        ".agents/skills",
-        ".claude/skills",
-        ".codex/skills",
-        ".dsh/skills",
-        "skills",
-        "examples",
-    ]
-    .into_iter()
-    .map(|rel| cwd.join(rel))
-    .filter(|path| path.is_dir())
-    .collect()
+/// Nearest ancestor containing `.git`, or None when there is none.
+///
+/// DeepSeek Harness resolves the project root this way, so a run from a
+/// subdirectory still has to see the project's skill roots.
+pub fn project_root(cwd: &Path) -> Option<PathBuf> {
+    let mut current = if cwd.is_absolute() {
+        cwd.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(cwd)
+    };
+    loop {
+        if current.join(".git").exists() {
+            return Some(current);
+        }
+        let parent = current.parent()?.to_path_buf();
+        if parent == current {
+            return None;
+        }
+        current = parent;
+    }
 }
 
-pub fn user_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = home_dir() {
-        for rel in [".agents/skills", ".claude/skills", ".codex/skills"] {
-            let path = home.join(rel);
-            if path.is_dir() {
-                roots.push(path);
-            }
+/// Project skill roots under `cwd` and under the nearest `.git` ancestor.
+pub fn local_roots(cwd: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut bases = vec![cwd.to_path_buf()];
+    if let Some(root) = project_root(cwd) {
+        if !same_path(&root, cwd) {
+            bases.push(root);
         }
     }
-    // DeepSeek Harness keeps user skills in $DSH_HOME/skills (default ~/.dsh/skills).
-    let dsh_home = std::env::var_os("DSH_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|home| home.join(".dsh")));
-    if let Some(dsh_home) = dsh_home {
-        let path = dsh_home.join("skills");
-        if path.is_dir() {
+    for base in bases {
+        for rel in PROJECT_ROOTS {
+            let path = base.join(rel);
+            if !path.is_dir() {
+                continue;
+            }
+            if roots.iter().any(|existing| same_path(existing, &path)) {
+                continue;
+            }
             roots.push(path);
         }
     }
     roots
 }
 
+/// A home override from the environment, or None when it is unset or blank.
+///
+/// DeepSeek Harness treats an empty or whitespace-only override as unset and
+/// expands a leading `~` against the OS home, so a blank value never turns
+/// into a relative root under the current directory.
+fn home_env(name: &str) -> Option<PathBuf> {
+    let raw = std::env::var_os(name)?;
+    let text = raw.to_string_lossy();
+    if text.trim().is_empty() {
+        return None;
+    }
+    let path = if text == "~" {
+        home_dir()?
+    } else if let Some(rest) = text.strip_prefix("~/").or_else(|| text.strip_prefix("~\\")) {
+        home_dir()?.join(rest)
+    } else {
+        PathBuf::from(raw)
+    };
+    Some(if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&path))
+            .unwrap_or(path)
+    })
+}
+
+/// `$DSH_HOME/skills` (default `~/.dsh/skills`), or None without a home.
+pub fn dsh_user_root() -> Option<PathBuf> {
+    let dsh_home = home_env("DSH_HOME").or_else(|| home_dir().map(|home| home.join(".dsh")));
+    dsh_home.map(|home| home.join("skills"))
+}
+
+/// `$DSH_AGENTS_HOME/skills` (default `~/.agents/skills`), or None without a home.
+pub fn agents_user_root() -> Option<PathBuf> {
+    let agents_home =
+        home_env("DSH_AGENTS_HOME").or_else(|| home_dir().map(|home| home.join(".agents")));
+    agents_home.map(|home| home.join("skills"))
+}
+
+pub fn user_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path.is_dir() && !roots.iter().any(|existing| same_path(existing, &path)) {
+            roots.push(path);
+        }
+    };
+    if let Some(home) = home_dir() {
+        for rel in [".agents/skills", ".claude/skills", ".codex/skills"] {
+            add(home.join(rel));
+        }
+    }
+    // DeepSeek Harness keeps user skills in $DSH_HOME/skills and $DSH_AGENTS_HOME/skills.
+    if let Some(path) = dsh_user_root() {
+        add(path);
+    }
+    if let Some(path) = agents_user_root() {
+        add(path);
+    }
+    roots
+}
+
+/// The OS home directory, or None when it is unset or blank.
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name))
+        .find(|value| !value.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
 }

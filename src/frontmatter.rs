@@ -17,6 +17,22 @@ pub struct Frontmatter {
     pub body: String,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// Why DeepSeek Harness would ignore this file altogether.
+    pub dsh_ignored: Vec<String>,
+}
+
+// DeepSeek Harness ignores a whole skill file when its frontmatter uses one of
+// these legacy invocation fields, or gives a current one a non-boolean value.
+const DSH_LEGACY_INVOCATION_KEYS: &[&str] =
+    &["disableModelInvocation", "modelInvocable", "userInvocable"];
+const DSH_INVOCATION_KEYS: &[&str] = &["disable-model-invocation", "user-invocable"];
+
+/// The values DeepSeek Harness accepts for its invocation booleans.
+fn dsh_boolean(value: &str) -> bool {
+    matches!(
+        unquote(value).trim().to_ascii_lowercase().as_str(),
+        "true" | "false" | "1" | "0" | "yes" | "no" | "on" | "off"
+    )
 }
 
 pub fn parse_document(raw: &str) -> Result<Frontmatter, String> {
@@ -63,6 +79,7 @@ fn parse_frontmatter(front: &str) -> Frontmatter {
         body: String::new(),
         errors: Vec::new(),
         warnings: Vec::new(),
+        dsh_ignored: Vec::new(),
     };
     let mut seen = BTreeMap::<String, ()>::new();
     let mut i = 0;
@@ -85,6 +102,14 @@ fn parse_frontmatter(front: &str) -> Frontmatter {
         };
         if seen.insert(key.clone(), ()).is_some() {
             doc.errors.push(format!("duplicate field `{key}`"));
+        }
+        if DSH_LEGACY_INVOCATION_KEYS.contains(&key.as_str()) {
+            doc.dsh_ignored.push(format!(
+                "frontmatter field `{key}` is unsupported; use `disable-model-invocation` or `user-invocable`"
+            ));
+        } else if DSH_INVOCATION_KEYS.contains(&key.as_str()) && !dsh_boolean(&value) {
+            doc.dsh_ignored
+                .push(format!("frontmatter field `{key}` must be a boolean"));
         }
         if is_block_indicator(&value) {
             let fold = value.starts_with('>');
