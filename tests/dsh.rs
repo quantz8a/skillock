@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use skillock::{analyze, canonical_product, load_skill, local_roots, user_roots, Options, Version};
+use skillock::{
+    analyze, canonical_product, discover, load_skill, local_roots, user_roots, Options, Version,
+};
 
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("skillock-dsh-{}-{tag}", std::process::id()));
@@ -75,6 +77,78 @@ fn installed_dsh_version_outside_a_pin_is_drift() {
         report.findings.iter().any(|finding| finding.code == "pin-drift"),
         "{}",
         skillock::render(&report)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+#[test]
+fn flat_skill_file_in_a_skills_root_is_discovered() {
+    let root = temp_root("flat");
+    let skills = root.join(".dsh/skills");
+    fs::create_dir_all(&skills).expect("skills dir");
+    let path = skills.join("alpha.md");
+    fs::write(&path, "---\nname: alpha\ndescription: d\n---\n\nbody\n").expect("write");
+    let found = discover(&[skills.clone()]);
+    assert_eq!(found, vec![path.clone()]);
+    let report = analyze(&[load_skill(&path)], &Options::default());
+    assert!(
+        !report.findings.iter().any(|finding| finding.code == "spec-dir"),
+        "{}",
+        skillock::render(&report)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn flat_skill_name_must_match_the_file_name() {
+    let root = temp_root("flat-name");
+    let skills = root.join("skills");
+    fs::create_dir_all(&skills).expect("skills dir");
+    let path = skills.join("alpha.md");
+    fs::write(&path, "---\nname: beta\ndescription: d\n---\n\nbody\n").expect("write");
+    let report = analyze(&[load_skill(&path)], &Options::default());
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "spec-dir")
+        .expect("spec-dir finding");
+    assert!(finding.message.contains("file name"), "{}", finding.message);
+    assert!(finding.message.contains("alpha"), "{}", finding.message);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn nested_and_stray_markdown_is_not_a_skill() {
+    let root = temp_root("flat-skip");
+    let skills = root.join("skills");
+    fs::create_dir_all(skills.join("alpha")).expect("skill dir");
+    let body = "---\nname: {}\ndescription: d\n---\n\nbody\n";
+    fs::write(skills.join("alpha/SKILL.md"), body.replace("{}", "alpha")).expect("write");
+    fs::write(skills.join("alpha/notes.md"), body.replace("{}", "notes")).expect("write");
+    fs::write(skills.join("README.md"), body.replace("{}", "readme")).expect("write");
+    fs::write(skills.join("Upper.md"), body.replace("{}", "upper")).expect("write");
+    fs::write(root.join("top.md"), body.replace("{}", "top")).expect("write");
+    let found = discover(&[skills.clone(), root.clone()]);
+    assert_eq!(found, vec![skills.join("alpha/SKILL.md")]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn directory_layout_still_checks_the_parent_directory() {
+    let root = temp_root("flat-dir");
+    let dir = root.join("skills/alpha");
+    fs::create_dir_all(&dir).expect("skill dir");
+    let path = dir.join("SKILL.md");
+    fs::write(&path, "---\nname: beta\ndescription: d\n---\n\nbody\n").expect("write");
+    let report = analyze(&[load_skill(&path)], &Options::default());
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "spec-dir")
+        .expect("spec-dir finding");
+    assert!(
+        finding.message.contains("parent directory"),
+        "{}",
+        finding.message
     );
     let _ = fs::remove_dir_all(&root);
 }

@@ -598,12 +598,43 @@ def discover(roots):
     seen = set()
     for root in roots:
         root = Path(root)
-        if root.is_file() and root.name == "SKILL.md":
-            _push(root, found, seen)
+        if root.is_file():
+            if root.name == "SKILL.md" or _is_flat_skill(root):
+                _push(root, found, seen)
             continue
         _walk(root, 0, found, seen)
+        _flat_skills(root, found, seen)
     found.sort()
     return found
+
+
+def _is_flat_skill(path):
+    """DeepSeek Harness also loads a skill from `<root>/<name>.md`.
+
+    Only a file directly inside a directory named `skills` counts, and only
+    when its stem is a valid skill name, so a stray README.md next to the
+    skills is not mistaken for one.
+    """
+    if path.suffix != ".md" or path.name == "SKILL.md":
+        return False
+    if path.parent.name != "skills":
+        return False
+    return _valid_name(path.stem)
+
+
+def _flat_skills(root, found, seen):
+    """Collect `<root>/<name>.md` from a scanned root named `skills`."""
+    if root.name != "skills" or not root.is_dir():
+        return
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        if path.name.startswith(".") or path.is_symlink():
+            continue
+        if path.is_file() and _is_flat_skill(path):
+            _push(path, found, seen)
 
 
 def _walk(directory, depth, found, seen):
@@ -703,6 +734,14 @@ def _relative(cwd, path):
 
 def _label(skill):
     return skill.name or _display(skill.path)
+
+
+def _expected_name(path):
+    """Where the skill name has to come from: the directory for SKILL.md, the
+    file stem for the flat `<name>.md` layout."""
+    if path.name == "SKILL.md":
+        return path.parent.name, "parent directory"
+    return path.stem, "file name"
 
 
 def _valid_name(name):
@@ -807,13 +846,13 @@ def _validate(skill, findings):
                 f"{_display(skill.path)}: name `{skill.name}` must be 1-64 lowercase letters, numbers, or single hyphens",
             )
         )
-    parent = skill.path.parent.name
-    if skill.name and parent != skill.name:
+    expected, kind = _expected_name(skill.path)
+    if skill.name and expected != skill.name:
         findings.append(
             Finding(
                 "error",
                 "spec-dir",
-                f"{_display(skill.path)}: name `{skill.name}` does not match parent directory `{parent}`",
+                f"{_display(skill.path)}: name `{skill.name}` does not match {kind} `{expected}`",
             )
         )
     desc_len = len(skill.description)
@@ -1287,8 +1326,9 @@ def _concrete(span, installed):
 def _spec_reason(skill):
     if not skill.name or not _valid_name(skill.name):
         return "spec-name", f"name `{skill.name}` is not a valid skill name"
-    if skill.path.parent.name != skill.name:
-        return "spec-dir", f"name `{skill.name}` does not match parent directory `{skill.path.parent.name}`"
+    expected, kind = _expected_name(skill.path)
+    if expected != skill.name:
+        return "spec-dir", f"name `{skill.name}` does not match {kind} `{expected}`"
     return None
 
 

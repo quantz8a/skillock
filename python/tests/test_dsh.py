@@ -1,6 +1,9 @@
 """DeepSeek Harness support: product aliases, pins and skill roots."""
 
+import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +14,7 @@ from skillock.engine import (
     Version,
     analyze,
     canonical_product,
+    discover,
     load_skill,
     local_roots,
     pins_from_metadata,
@@ -101,6 +105,77 @@ class RootTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 roots = user_roots()
             self.assertIn(home / ".dsh" / "skills", roots)
+
+
+class FlatLayoutTests(unittest.TestCase):
+    """DeepSeek Harness also loads a skill from <root>/<name>.md."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_flat_file_in_a_skills_root_is_discovered(self):
+        path = write(self.root / ".dsh" / "skills" / "alpha.md", "alpha")
+        self.assertEqual(discover([self.root / ".dsh" / "skills"]), [path])
+        report = analyze([load_skill(path)], Options())
+        self.assertNotIn("spec-dir", {item.code for item in report.findings})
+
+    def test_flat_file_name_must_match_the_frontmatter_name(self):
+        path = write(self.root / "skills" / "alpha.md", "beta")
+        report = analyze([load_skill(path)], Options())
+        messages = [item.message for item in report.findings if item.code == "spec-dir"]
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("file name", messages[0])
+        self.assertIn("alpha", messages[0])
+
+    def test_directory_layout_still_checks_the_parent_directory(self):
+        path = write(self.root / "skills" / "alpha" / "SKILL.md", "beta")
+        report = analyze([load_skill(path)], Options())
+        messages = [item.message for item in report.findings if item.code == "spec-dir"]
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("parent directory", messages[0])
+        self.assertIn("alpha", messages[0])
+
+    def test_nested_and_stray_markdown_is_not_a_skill(self):
+        skills = self.root / "skills"
+        write(skills / "alpha" / "SKILL.md", "alpha")
+        write(skills / "alpha" / "notes.md", "notes")
+        write(skills / "README.md", "readme")
+        write(skills / "Upper.md", "upper")
+        write(self.root / "top.md", "top")
+        found = discover([skills, self.root])
+        self.assertEqual([path.name for path in found], ["SKILL.md"])
+        self.assertEqual(found, [skills / "alpha" / "SKILL.md"])
+
+    def test_hidden_and_symlinked_files_are_skipped(self):
+        skills = self.root / "skills"
+        real = write(skills / "real.md", "real")
+        write(skills / ".hidden.md", "hidden")
+        os.symlink(real, skills / "link.md")
+        self.assertEqual(discover([skills]), [real])
+
+    def test_an_explicit_file_path_follows_the_same_rule(self):
+        path = write(self.root / "skills" / "alpha.md", "alpha")
+        stray = write(self.root / "top.md", "top")
+        self.assertEqual(discover([path]), [path])
+        self.assertEqual(discover([stray]), [])
+
+    def test_cli_reports_a_flat_skill(self):
+        project = self.root / "project"
+        write(project / ".dsh" / "skills" / "alpha.md", "alpha")
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+        result = subprocess.run(
+            [sys.executable, "-m", "skillock", "check", "--json"],
+            cwd=project,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual([skill["name"] for skill in payload["skills"]], ["alpha"])
+        self.assertEqual(payload["findings"], [])
 
 
 if __name__ == "__main__":

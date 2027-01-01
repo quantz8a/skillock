@@ -669,18 +669,13 @@ fn validate_spec(skill: &LoadedSkill, findings: &mut Vec<Finding>) {
             ),
         });
     }
-    if let Some(parent) = skill
-        .path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-    {
-        if !skill.name.is_empty() && parent != skill.name {
+    if let Some((expected, kind)) = expected_name(&skill.path) {
+        if !skill.name.is_empty() && expected != skill.name {
             findings.push(Finding {
                 level: Level::Error,
                 code: "spec-dir",
                 message: format!(
-                    "{}: name `{}` does not match parent directory `{parent}`",
+                    "{}: name `{}` does not match {kind} `{expected}`",
                     display_path(&skill.path),
                     skill.name
                 ),
@@ -713,7 +708,18 @@ fn validate_spec(skill: &LoadedSkill, findings: &mut Vec<Finding>) {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+/// Where the skill name has to come from: the directory for SKILL.md, the
+/// file stem for the flat `<name>.md` layout.
+fn expected_name(path: &Path) -> Option<(String, &'static str)> {
+    if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+        let parent = path.parent()?.file_name()?.to_str()?;
+        Some((parent.to_string(), "parent directory"))
+    } else {
+        Some((path.file_stem()?.to_str()?.to_string(), "file name"))
+    }
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 64
         || name.starts_with('-')

@@ -8,14 +8,74 @@ pub fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     for root in roots {
-        if root.is_file() && root.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
-            push_file(root, &mut found, &mut seen);
+        if root.is_file() {
+            if is_skill_file(root) {
+                push_file(root, &mut found, &mut seen);
+            }
             continue;
         }
         walk(root, 0, &mut found, &mut seen);
+        flat_skills(root, &mut found, &mut seen);
     }
     found.sort();
     found
+}
+
+fn is_skill_file(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") || is_flat_skill(path)
+}
+
+/// DeepSeek Harness also loads a skill from `<root>/<name>.md`.
+///
+/// Only a file directly inside a directory named `skills` counts, and only
+/// when its stem is a valid skill name, so a stray README.md next to the
+/// skills is not mistaken for one.
+fn is_flat_skill(path: &Path) -> bool {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("md") {
+        return false;
+    }
+    if path.file_name().and_then(|n| n.to_str()) == Some("SKILL.md") {
+        return false;
+    }
+    if path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) != Some("skills") {
+        return false;
+    }
+    match path.file_stem().and_then(|stem| stem.to_str()) {
+        Some(stem) => crate::valid_name(stem),
+        None => false,
+    }
+}
+
+/// Collect `<root>/<name>.md` from a scanned root named `skills`.
+fn flat_skills(root: &Path, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>) {
+    if root.file_name().and_then(|n| n.to_str()) != Some("skills") {
+        return;
+    }
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| name.starts_with('.'))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(_) => continue,
+        };
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        if is_flat_skill(&path) {
+            push_file(&path, found, seen);
+        }
+    }
 }
 
 fn walk(dir: &Path, depth: usize, found: &mut Vec<PathBuf>, seen: &mut BTreeSet<PathBuf>) {

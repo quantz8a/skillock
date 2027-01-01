@@ -26,7 +26,7 @@ Install the skill with one command:
 npx skills add quantz8a/skillock -g -y
 ```
 
-DeepSeek Harness reads the same `SKILL.md` format: put `skills/skillock` in `.dsh/skills` for one project or in `$DSH_HOME/skills` (default `~/.dsh/skills`) for every workspace, and skillock scans both.
+DeepSeek Harness reads the same `SKILL.md` format: put `skills/skillock` in `.dsh/skills` for one project or in `$DSH_HOME/skills` (default `~/.dsh/skills`) for every workspace, and skillock scans both. DeepSeek Harness also accepts a flat `<root>/<name>.md` next to `<root>/<name>/SKILL.md`; skillock reads those too and expects the frontmatter `name` to match the file name.
 
 Python 3.9 or newer is enough to run the checker. Nothing to compile, and the same command runs on macOS, Linux, and Windows:
 
@@ -92,7 +92,7 @@ skillock lock examples --harness opencode=2.0.1
 
 The next `skillock check` warns when a file moves. Exit status is 1 when any error is present. `--strict` does the same for warnings.
 
-With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, `.codex`, and `.dsh` skill directories in the current project. `--user` adds the same directories under `$HOME`, plus `$DSH_HOME/skills` when DeepSeek Harness keeps its home elsewhere (default `~/.dsh/skills`). Pass a directory to scan anywhere else, including a local Codex++ install.
+With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, `.codex`, and `.dsh` skill directories in the current project. `--user` adds the same directories under `$HOME`, plus `$DSH_HOME/skills` when DeepSeek Harness keeps its home elsewhere (default `~/.dsh/skills`). Pass a directory to scan anywhere else, including a local Codex++ install. Inside a scanned directory named `skills`, a flat `<name>.md` is read as a skill as well (the DeepSeek Harness layout): its `name` has to match the file name, while `SKILL.md` still has to match its parent directory.
 
 ## Optimize
 
@@ -308,7 +308,7 @@ Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releas
 
 版本钉读 `compatibility`，也读以产品名命名的 metadata，例如 `skillock.opencode = ">=2,<3"`。没写比较符的版本只匹配这个前缀，更后面的组件算漂移。DeepSeek Harness 的钉也一样：`dsh`、`deepseek`、`deepseek-harness`、`DeepSeek Harness` 都归一成 `dsh`。token 是预算：4 个 ASCII 字符算 1 个，每个非 ASCII 字符算 1 个，不是模型分词器。启动数更要紧，因为每个 `name` 和 `description` 都会先被加载。
 
-`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。
+`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。名字叫 `skills` 的被扫目录里，直接放着的 `<name>.md` 也会当成技能读（DeepSeek Harness 的扁平布局）：它的 `name` 要和文件名一致，`SKILL.md` 仍然要跟父目录同名；嵌套在子目录里的 `.md`、隐藏文件和大写开头的文件名都不算。
 
 `skillock optimize` 自动收成一组能一起装的技能。它会拿掉不合规范的清单、重名里多出来的那份、已装版本对不上的钉；钉还是互斥时，拿掉和别人冲突最多的那一个。启动 token 仍超过 `--budget`（默认 4000）时，从 name 和 description 最大的开始拿掉。正文超预算只报告，不改写技能。它不编辑、不删除 `SKILL.md`。`--lock` 把留下的那一组写成锁文件。示例目录加上 `--harness opencode=2.0.1` 的结果是留下 3 个、拿掉 3 个、启动 84 token。`planner` 还在，正文仍然超过激活预算。
 

@@ -523,6 +523,9 @@ current project. Add --user to also scan those directories in $HOME,
 plus $DSH_HOME/skills (default ~/.dsh/skills) for DeepSeek Harness.
 If the project has none, the home directories are scanned anyway.
 
+Inside a scanned directory named `skills`, a flat <name>.md is read as a
+skill too (the DeepSeek Harness layout); its name must match the file name.
+
 SKILLOCK.toml records harness versions, tokenizer, and budgets alongside
 skill entries. Explicit CLI flags override locked values. --no-lock ignores
 locked settings and drift/cache checks entirely.
