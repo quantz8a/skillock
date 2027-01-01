@@ -41,7 +41,7 @@ From a checkout, without installing:
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
 
-The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `optimize` and `fix` are in the Python build.
+The Rust crate in this repository is the same checker and reads and writes the same version 2 lockfile. Apple silicon builds are on the [v0.1.0 release](https://github.com/quantz8a/skillock/releases/tag/v0.1.0). `fix` ships in both builds; `optimize` is in the Python build.
 
 That example pack is the failure mode already written down in public issue trackers: a skill that makes the agent slow, two skills that pin different OpenCode majors, and a pin the installed version has drifted past.
 
@@ -112,7 +112,7 @@ PYTHONPATH=python python3 -m skillock fix examples
 
 `fix` rewrites the frontmatter problems that make DeepSeek Harness skip a file: a byte-order mark or blank line before `---`, legacy invocation fields (`modelInvocable` becomes `disable-model-invocation` with the value flipped, `disableModelInvocation` and `userInvocable` become their current names), and unquoted plain values its YAML parser rejects (a `: ` inside the value, a trailing `:`, a leading `#` or indicator character). A field that already exists under the current name is left alone. Unclosed quotes or brackets, block scalars, tabs, and multi-line plain values are not guessed at.
 
-Without `--write` it prints the planned edits per file and exits 1 when there are any; `--write` applies them and exits 0. CRLF line endings are preserved. After writing, run `skillock lock` when the directory has a `SKILLOCK.toml`.
+Without `--write` it prints the planned edits per file and exits 1 when there are any; `--write` applies them and exits 0. CRLF line endings are preserved. After writing, run `skillock lock` when the directory has a `SKILLOCK.toml`. The Rust build ships the same command with the same flags.
 
 ## Dangerous instructions
 
@@ -312,7 +312,7 @@ npx skills add quantz8a/skillock -g -y
 PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 ```
 
-Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 和 `fix` 目前只在 Python 版里。
+Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 目前只在 Python 版里；`fix` 两个版本都有。
 
 检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。DeepSeek Harness 专属两条警告：`dsh-ignored` 是 DSH 根本不会加载这份文件（frontmatter 用了 `modelInvocable`、`disableModelInvocation`、`userInvocable` 这类旧字段，`disable-model-invocation`、`user-invocable` 的值不是布尔，DSH 的 YAML 解析器拒绝的 frontmatter 语法，比如未加引号的 `: `、未闭合的引号或括号、`#` 注释、缩进里的 tab，或 `---` 前有 BOM、空行）；`dsh-exec-host-limit` 是一个 DSH 根的内容超过单次发现响应能带的大小，exec host 连接上整个根会被丢掉。
 
@@ -326,7 +326,7 @@ Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releas
 
 `skillock fix` 改写让 DeepSeek Harness 跳过文件的 frontmatter 问题：`---` 前的 BOM 或空行、旧调用字段（`modelInvocable` 转成 `disable-model-invocation` 并把值取反，`disableModelInvocation` 和 `userInvocable` 改成现在的名字），以及它的 YAML 解析器拒绝的未加引号普通值（值里的 `: `、结尾的 `:`、开头的 `#` 或指示符）。当前字段已经存在时不动。未闭合的引号或括号、块标量、tab、多行普通值不猜。
 
-不加 `--write` 时按文件打印计划修改并在有待修项时退出 1；`--write` 才真正写入并退出 0。CRLF 行尾保留。写完后如果目录里有 `SKILLOCK.toml`，再跑一次 `skillock lock`。
+不加 `--write` 时按文件打印计划修改并在有待修项时退出 1；`--write` 才真正写入并退出 0。CRLF 行尾保留。写完后如果目录里有 `SKILLOCK.toml`，再跑一次 `skillock lock`。Rust 版有同样的命令和参数。
 
 ## What this is not
 

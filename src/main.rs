@@ -2,19 +2,21 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use skillock::{
-    analyze, cache_prefix, canonical_product, diff_lock, discover, dsh_exec_host_findings,
-    load_skill, local_roots,
-    read_lock, read_lock_meta, render, to_json, user_roots, write_lock, Level, Options, Version,
+    analyze, cache_prefix, canonical_product, diff_lock, discover, display_path,
+    dsh_exec_host_findings, fix_document, load_skill, local_roots, read_lock, read_lock_meta,
+    render, to_fix_json, to_json, user_roots, write_lock, Level, Options, Version,
 };
 
 struct Cli {
     strict: bool,
     json: bool,
     write: bool,
+    fix_write: bool,
     read_existing: bool,
     user: bool,
     lockfile: PathBuf,
@@ -37,11 +39,15 @@ fn main() -> ExitCode {
     let (command, rest) = match args.first().map(String::as_str) {
         Some("check") => ("check", &args[1..]),
         Some("lock") => ("lock", &args[1..]),
+        Some("fix") => ("fix", &args[1..]),
         _ => ("check", args.as_slice()),
     };
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     match parse_args(&cwd, rest) {
         Ok(mut cli) => {
+            if command == "fix" {
+                return run_fix(&cwd, &cli);
+            }
             if command == "lock" {
                 cli.write = true;
             }
@@ -81,6 +87,7 @@ fn parse_args(cwd: &Path, args: &[String]) -> Result<Cli, String> {
         strict: false,
         json: false,
         write: false,
+        fix_write: false,
         read_existing: true,
         user: false,
         lockfile: cwd.join("SKILLOCK.toml"),
@@ -97,6 +104,7 @@ fn parse_args(cwd: &Path, args: &[String]) -> Result<Cli, String> {
             "--strict" => cli.strict = true,
             "--json" => cli.json = true,
             "--lock" => cli.write = true,
+            "--write" => cli.fix_write = true,
             "--no-lock" => cli.read_existing = false,
             "--user" => cli.user = true,
             "--budget" | "--body-budget" | "--harness" | "--lockfile" => {
@@ -127,6 +135,92 @@ fn parse_args(cwd: &Path, args: &[String]) -> Result<Cli, String> {
         i += 1;
     }
     Ok(cli)
+}
+
+fn run_fix(cwd: &Path, cli: &Cli) -> ExitCode {
+    let roots = if cli.paths.is_empty() {
+        let mut roots = local_roots(cwd);
+        if cli.user || roots.is_empty() {
+            roots.extend(user_roots());
+        }
+        if roots.is_empty() {
+            roots.push(cwd.to_path_buf());
+        }
+        roots
+    } else {
+        cli.paths.clone()
+    };
+    let discovered = discover(&roots);
+    let total_skills = discovered.len();
+    let mut files: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
+    for path in &discovered {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("skillock: could not read {}: {err}", display_path(path));
+                continue;
+            }
+        };
+        let raw = match String::from_utf8(bytes) {
+            Ok(raw) => raw,
+            Err(err) => {
+                eprintln!("skillock: could not read {}: {err}", display_path(path));
+                continue;
+            }
+        };
+        let (fixed, changes) = fix_document(&raw);
+        if !changes.is_empty() {
+            files.push((path.clone(), fixed, changes));
+        }
+    }
+    let total_fixes: usize = files.iter().map(|(_, _, changes)| changes.len()).sum();
+    if cli.json {
+        let payload: Vec<(String, Vec<String>)> = files
+            .iter()
+            .map(|(path, _, changes)| (display_path(path), changes.clone()))
+            .collect();
+        print!("{}", to_fix_json(total_skills, cli.fix_write, &payload));
+    } else {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "fix · {total_skills} skills · {total_fixes} fixes · {} files\n",
+            files.len()
+        ));
+        if files.is_empty() {
+            out.push_str("\nnothing to fix\n");
+        } else {
+            out.push('\n');
+            for (path, _, changes) in &files {
+                out.push_str(&format!("{}\n", display_path(path)));
+                for change in changes {
+                    out.push_str(&format!("  {change}\n"));
+                }
+            }
+            if !cli.fix_write {
+                out.push_str("\nrerun with --write to apply\n");
+            }
+        }
+        print!("{out}");
+    }
+    if cli.fix_write {
+        for (path, fixed, _) in &files {
+            if let Err(err) = fs::write(path, fixed.as_bytes()) {
+                eprintln!("skillock: could not write {}: {err}", path.display());
+                return ExitCode::from(2);
+            }
+            if !cli.json {
+                eprintln!("wrote {}", path.display());
+            }
+        }
+        if !files.is_empty() && cli.lockfile.is_file() && !cli.json {
+            eprintln!("run skillock lock to refresh {}", cli.lockfile.display());
+        }
+    }
+    if !files.is_empty() && !cli.fix_write {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn parse_usize(value: &str, flag: &str) -> Result<usize, String> {
@@ -235,9 +329,17 @@ skillock — lockfile for agent skills
 Usage:
   skillock check [options] [paths...]
   skillock lock  [options] [paths...]
+  skillock fix   [options] [paths...]
 
 `skillock layout` (Python build) moves changed skills to the end of the
 prompt so the KV cache can reuse the unchanged prefix.
+
+`skillock fix` rewrites frontmatter problems DeepSeek Harness rejects:
+a byte-order mark or blank line before ---, legacy invocation fields
+(modelInvocable, disableModelInvocation, userInvocable), and unquoted
+plain values that need quotes (a : followed by a space, a trailing :,
+an indicator start, or a leading #). Without --write it prints the
+planned edits and exits 1 when there are any; --write applies them.
 
 SKILLOCK.toml records harness versions, tokenizer, and budgets alongside
 skill entries. Explicit flags override locked values. --no-lock ignores
@@ -262,6 +364,7 @@ Options:
   --budget N            Startup token budget for every name + description (default 4000)
   --body-budget N       Per-skill body budget, loaded on activation (default 5000)
   --lock                Write SKILLOCK.toml after check
+  --write               Apply the edits planned by `fix`
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
   --no-lock             Ignore the existing lockfile (settings, drift, cache)
   --user                Also scan skill directories in $HOME
@@ -273,7 +376,7 @@ Token estimates use 4 ASCII characters per token and 1 token per
 non-ASCII character. They are a budget, not a model tokenizer.
 Conflict-graph warnings cover trigger-overlap, instruction-conflict,
 tool-clash, and path-conflict. optimize, --tokenizer cl100k, and
-`skillock hook` ship in the Python build.
+`skillock hook` ship in the Python build. fix ships in both builds.
 "
     );
 }

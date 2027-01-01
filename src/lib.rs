@@ -20,6 +20,7 @@ mod sha256;
 pub use discover::{
     agents_user_root, discover, dsh_user_root, home_dir, local_roots, project_root, user_roots,
 };
+pub use frontmatter::fix_document;
 pub use pins::{canonical_product, Version};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -412,6 +413,44 @@ pub fn to_json(report: &Report) -> String {
         ));
     }
     out.push_str("\n    ]\n  }\n}\n");
+    out
+}
+
+pub fn to_fix_json(skills: usize, written: bool, files: &[(String, Vec<String>)]) -> String {
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str(&format!("  \"skills\": {skills},\n"));
+    out.push_str(&format!(
+        "  \"written\": {},\n",
+        if written { "true" } else { "false" }
+    ));
+    if files.is_empty() {
+        out.push_str("  \"files\": []\n");
+    } else {
+        out.push_str("  \"files\": [\n");
+        for (index, (path, changes)) in files.iter().enumerate() {
+            if index > 0 {
+                out.push_str(",\n");
+            }
+            out.push_str("    {\n");
+            out.push_str(&format!("      \"path\": \"{}\",\n", escape_json(path)));
+            if changes.is_empty() {
+                out.push_str("      \"changes\": []\n");
+            } else {
+                out.push_str("      \"changes\": [\n");
+                for (change_index, change) in changes.iter().enumerate() {
+                    if change_index > 0 {
+                        out.push_str(",\n");
+                    }
+                    out.push_str(&format!("        \"{}\"", escape_json(change)));
+                }
+                out.push_str("\n      ]\n");
+            }
+            out.push_str("    }");
+        }
+        out.push_str("\n  ]\n");
+    }
+    out.push_str("}\n");
     out
 }
 

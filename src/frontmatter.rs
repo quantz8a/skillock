@@ -4,7 +4,7 @@
 //! `metadata`, `allowed-tools`. Unknown keys are skipped. Lists under
 //! `metadata` are flattened and reported, because the spec wants strings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frontmatter {
@@ -571,6 +571,154 @@ fn yaml_flow_notes(chunk: &[String]) -> Vec<String> {
         i += 1;
     }
     vec!["the flow collection never closes".into()]
+}
+
+// Keys DeepSeek Harness rejects and the current field each one maps to.
+const LEGACY_INVOCATION_FIXES: &[(&str, &str, bool)] = &[
+    ("modelInvocable", "disable-model-invocation", true),
+    ("disableModelInvocation", "disable-model-invocation", false),
+    ("userInvocable", "user-invocable", false),
+];
+const YAML_BOOLEAN_TRUE: &[&str] = &["true", "1", "yes", "on"];
+const YAML_BOOLEAN_FALSE: &[&str] = &["false", "0", "no", "off"];
+const YAML_FIXABLE_NOTES: &[&str] = &[
+    "an unquoted `#` starts a YAML comment",
+    "an unquoted value cannot start with",
+    "an unquoted `:` followed by a space",
+];
+
+/// Rewrite deterministic frontmatter problems DeepSeek Harness rejects.
+///
+/// Returns `(text, changes)` where `changes` is a list of human-readable edit
+/// descriptions. Files with no fixable problem come back unchanged.
+pub fn fix_document(raw: &str) -> (String, Vec<String>) {
+    let mut changes = Vec::new();
+    let (has_bom, body) = match raw.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let text = body.trim_start_matches(['\r', '\n']);
+    if !text.starts_with("---") {
+        return (raw.to_string(), changes);
+    }
+    let first_line = match text.split_once('\n') {
+        Some((line, _)) => line.trim_end_matches('\r'),
+        None => text.trim_end_matches('\r'),
+    };
+    if first_line != "---" {
+        return (raw.to_string(), changes);
+    }
+    let base_lines: Vec<&str> = text.split('\n').collect();
+    let mut close = None;
+    for (index, line) in base_lines.iter().enumerate().skip(1) {
+        if line.trim_end_matches('\r') == "---" {
+            close = Some(index);
+            break;
+        }
+    }
+    let Some(close) = close else {
+        return (raw.to_string(), changes);
+    };
+    if has_bom {
+        changes.push("removed the byte-order mark before ---".to_string());
+    }
+    if text.chars().count() != body.chars().count() {
+        changes.push("removed blank lines before ---".to_string());
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let front: Vec<String> = lines[1..close]
+        .iter()
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .collect();
+    let front_refs: Vec<&str> = front.iter().map(String::as_str).collect();
+    let mut keys = BTreeSet::new();
+    for line in &front {
+        if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+            continue;
+        }
+        if let Some((key, _value)) = split_key(line) {
+            keys.insert(key);
+        }
+    }
+    for (offset, line) in front.iter().enumerate() {
+        if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let Some((key, value)) = split_key(line) else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let line_index = 1 + offset;
+        let cr = lines[line_index].ends_with('\r');
+        let cr_suffix = if cr { "\r" } else { "" };
+        if let Some((new_key, new_value)) = fix_legacy_key(&key, &value, &keys) {
+            let new_line = if new_value != value {
+                format!("{new_key}: {new_value}{cr_suffix}")
+            } else {
+                let raw_line = &lines[line_index];
+                let bare_line = if cr {
+                    &raw_line[..raw_line.len() - 1]
+                } else {
+                    raw_line.as_str()
+                };
+                let colon = bare_line.find(':').expect("split key has a colon");
+                format!("{new_key}:{}{cr_suffix}", &bare_line[colon + 1..])
+            };
+            lines[line_index] = new_line;
+            changes.push(format!(
+                "line {}: renamed legacy field `{key}` to `{new_key}`",
+                offset + 2
+            ));
+            keys.insert(new_key);
+            continue;
+        }
+        let (chunk, _next) = yaml_chunk(&front_refs, offset + 1, &value);
+        if chunk.len() != 1 {
+            continue;
+        }
+        let notes = yaml_scalar_notes(&chunk);
+        if notes.is_empty()
+            || !notes.iter().any(|note| {
+                YAML_FIXABLE_NOTES
+                    .iter()
+                    .any(|prefix| note.starts_with(prefix))
+            })
+        {
+            continue;
+        }
+        let fixed_value = format!("'{}'", value.replace('\'', "''"));
+        lines[line_index] = format!("{key}: {fixed_value}{cr_suffix}");
+        changes.push(format!(
+            "line {}: quoted the frontmatter value of `{key}`",
+            offset + 2
+        ));
+    }
+    (lines.join("\n"), changes)
+}
+
+fn fix_legacy_key(key: &str, value: &str, keys: &BTreeSet<String>) -> Option<(String, String)> {
+    for &(legacy, current, invert) in LEGACY_INVOCATION_FIXES {
+        if key != legacy {
+            continue;
+        }
+        if keys.contains(current) {
+            return None;
+        }
+        if invert {
+            let token = unquote(value).trim().to_lowercase();
+            if YAML_BOOLEAN_TRUE.contains(&token.as_str()) {
+                return Some((current.to_string(), "false".to_string()));
+            }
+            if YAML_BOOLEAN_FALSE.contains(&token.as_str()) {
+                return Some((current.to_string(), "true".to_string()));
+            }
+            return None;
+        }
+        return Some((current.to_string(), value.to_string()));
+    }
+    None
 }
 
 #[cfg(test)]
