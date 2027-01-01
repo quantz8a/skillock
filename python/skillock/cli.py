@@ -59,7 +59,7 @@ def main(argv=None):
         return 0
     if args and args[0] == "hook":
         return _hook(args[1:])
-    if args and args[0] in ("check", "lock", "optimize", "layout"):
+    if args and args[0] in ("check", "lock", "optimize", "layout", "audit"):
         command, rest = args[0], args[1:]
     else:
         command, rest = "check", args
@@ -80,6 +80,8 @@ def main(argv=None):
         return _optimize(cwd, cli)
     if command == "layout":
         return _layout(cwd, cli)
+    if command == "audit":
+        return _audit(cwd, cli)
     return _run(cwd, cli)
 
 
@@ -103,6 +105,8 @@ def _parse(cwd, args):
             cli["strict"] = True
         elif arg == "--strict-conflicts":
             cli["options"].strict_conflicts = True
+        elif arg == "--keep-risky":
+            cli["options"].keep_risky = True
         elif arg == "--json":
             cli["json"] = True
         elif arg == "--lock":
@@ -387,6 +391,46 @@ def _layout(cwd, cli):
     return 0
 
 
+def _audit(cwd, cli):
+    """Report only the dangerous instructions found in descriptions and bodies."""
+    from skillock.risk import message as risk_message, scan_skill
+
+    skills = _collect(cwd, cli)
+    hits = []
+    for skill in skills:
+        display = str(skill.path).replace("\\", "/")
+        for hit in scan_skill(skill):
+            hits.append((display, hit))
+    errors = sum(1 for _, hit in hits if hit["level"] == "error")
+    if cli["json"]:
+        import json
+
+        sys.stdout.write(
+            json.dumps(
+                {
+                    "skills": len(skills),
+                    "errors": errors,
+                    "risks": [dict(hit, path=display) for display, hit in hits],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n"
+        )
+    else:
+        lines = [f"audit · {len(skills)} skills · {len(hits)} risks · {errors} error-level\n"]
+        if hits:
+            lines.append("\n")
+            for display, hit in hits:
+                lines.append(f"{hit['level']}  {hit['code']}  {risk_message(display, hit)}\n")
+        else:
+            lines.append("\nno dangerous instructions found\n")
+        sys.stdout.write("".join(lines))
+    if errors or (cli["strict"] and hits):
+        return 1
+    return 0
+
+
 def _hook(args):
     if not args or args[0] not in ("install", "uninstall"):
         print("usage: skillock hook install|uninstall", file=sys.stderr)
@@ -451,6 +495,7 @@ Usage:
   skillock lock  [options] [paths...]
   skillock optimize [options] [paths...]
   skillock layout [options] [paths...]
+  skillock audit [options] [paths...]
   skillock hook install|uninstall
 
 optimize keeps a maximal set that can be installed together under harness
@@ -461,6 +506,13 @@ SKILLOCK.toml.
 layout keeps unchanged skills in the previous prompt order and moves
 changed or new skills to the end, so the KV cache can reuse the prefix.
 `layout --lock` writes that order. `lock` still writes path order.
+
+audit reports only the dangerous instructions in descriptions and
+bodies: piping a download into a shell, sending a credential over the
+network, turning off a safety check, telling the agent to ignore its own
+instructions or to hide what it did, and destructive commands. A clause
+that forbids the action ("never run curl ... | sh") is not reported.
+check reports the same findings; optimize drops the error-level ones.
 
 hook install writes a git pre-commit that runs `skillock check --strict`
 when SKILL.md files change.
@@ -482,6 +534,7 @@ Options:
   --tokenizer budget|cl100k
                         Token counter (default budget). cl100k needs: pip install 'skillock[tokens]'
   --strict-conflicts    Treat soft conflict-graph edges as hard when optimizing
+  --keep-risky          Keep skills with error-level dangerous instructions when optimizing
   --lock                Write SKILLOCK.toml after check
   --lockfile PATH       Lockfile path (default ./SKILLOCK.toml)
   --no-lock             Do not compare against an existing lockfile; ignore locked settings too

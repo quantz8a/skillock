@@ -41,6 +41,10 @@ def solve(skills, options, graph=None):
         if reason is not None:
             dropped.append(Drop(skill, reason[0], reason[1]))
             continue
+        risk = _risk_reason(skill, options)
+        if risk is not None:
+            dropped.append(Drop(skill, risk[0], risk[1]))
+            continue
         pinmap = _merged_pins(skill)
         if pinmap is None:
             dropped.append(Drop(skill, "pin-unsatisfiable", "pins inside this skill cannot all hold"))
@@ -99,6 +103,19 @@ def solve(skills, options, graph=None):
     final_kept.sort(key=lambda skill: str(skill.path))
     dropped.sort(key=lambda item: (item.reason, str(item.skill.path)))
     return _finish(final_kept, dropped, options, tokenizer, Plan, _merged_pins, _intersection, _concrete, estimate_tokens)
+
+
+def _risk_reason(skill, options):
+    """Error-level dangerous instructions make a skill unsafe to keep."""
+    if getattr(options, "keep_risky", False):
+        return None
+    from skillock.risk import message, scan_skill
+
+    display = str(skill.path).replace("\\", "/")
+    for hit in scan_skill(skill):
+        if hit["level"] == "error":
+            return hit["code"], message(display, hit)
+    return None
 
 
 def _token_startup(skill, tokenizer, estimate_tokens):

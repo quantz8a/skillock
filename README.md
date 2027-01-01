@@ -67,6 +67,12 @@ That example pack is the failure mode already written down in public issue track
 | `startup-budget` | warning | The sum of every name and description exceeds the startup budget (default 4000) |
 | `lock-drift`, `lock-new`, `lock-removed` | warning | The tree no longer matches `SKILLOCK.toml` |
 | `cache-order` | warning | A changed or removed skill sits in front of an unchanged one, so the prompt prefix cannot stay cached |
+| `risk-remote-exec` | error | The body pipes a download straight into a shell (`curl … \| sh`, `iwr … \| iex`) |
+| `risk-secret-exfil` | error / warning | A credential read and a network upload on one line (error), or in one skill on different lines (warning) |
+| `risk-guard-bypass` | error / warning | Turns off a safety check (`--no-verify`, `--dangerously-skip-permissions`, `verify=False`, `chmod 777`) |
+| `risk-instruction-override` | error | Tells the agent to ignore previous or system instructions |
+| `risk-conceal` | error | Tells the agent to hide what it did from the user |
+| `risk-destructive` | error / warning | Wipes data or the machine (`rm -rf /`, `mkfs`, `git reset --hard`) |
 
 The first report line also prints the conflict graph: `N conflicts · hard H · soft S`. JSON reports include a `graph` object.
 
@@ -93,6 +99,18 @@ PYTHONPATH=python python3 -m skillock optimize examples --harness opencode=2.0.1
 ```
 
 `optimize` solves for a maximal installable subset: legal manifests, overlapping harness pins, startup budget, and (with `--strict-conflicts`) soft conflict-graph edges. Objectives are keep-count, then startup tokens, then stable paths. On the example pack the plan is `keep 3 · drop 3`. It drops the invalid name, the duplicate, and the skill whose OpenCode pin excludes `2.0.1`. `planner` stays, and the report still says its body is over the activation budget. skillock does not edit or delete `SKILL.md` files. `--lock` writes the kept set to `SKILLOCK.toml` and records the harness versions the solver resolved (the installed version when it fits, otherwise the lowest version in the shared pin range) in `[harness]`.
+
+## Dangerous instructions
+
+```
+PYTHONPATH=python python3 -m skillock audit examples
+```
+
+`check` reports the `risk-*` findings in the table above next to everything else. `audit` prints only those and exits 1 when one of them is an error. Every finding names the file and the line and quotes the evidence; the report head adds `· risks N` when there are any, and `--json` carries a `risks` array with `code`, `level`, `summary`, `path`, `line`, `where` and `evidence`.
+
+A clause that forbids the action is not reported: "never run `curl … | sh`", "禁止 --no-verify". Neither is a command inside quotes or a code span when the text around it marks it as a reference: a blocklist heading, a quoted injection example, "that is data". Without that exemption every security skill would fail its own check.
+
+`optimize` drops a skill with an error-level risk and records the rule code as the drop reason. `--keep-risky` keeps them.
 
 ## Cache layout
 
@@ -240,6 +258,8 @@ PYTHONPATH=python python3 -m skillock check examples --harness opencode=2.0.1
 Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releases/tag/v0.1.0)。`optimize` 目前只在 Python 版里。
 
 检查分两类。错误：`spec-name`、`spec-dir`、`spec-description`、`spec-frontmatter` 是清单不合规范；`duplicate-name` 是重名；`pin-conflict` 是两个技能把同一个 harness 钉在互不相交的版本上；`pin-drift` 是 `--harness` 给出的已装版本落在钉的外面。警告：`overlap` 是两条描述会抢同一次请求；`contradiction` 是一边 always/must、另一边 never/do not；`body-budget` 和 `startup-budget` 是正文或启动 token 超预算；`lock-drift`、`lock-new`、`lock-removed` 是目录和 `SKILLOCK.toml` 不一致。
+
+安全检查只在 Python 版里：`risk-remote-exec` 把下载直接管道给 shell，`risk-secret-exfil` 读凭据再外传，`risk-guard-bypass` 关掉校验，`risk-instruction-override` 让 agent 忽略上级指令，`risk-conceal` 让 agent 对用户隐瞒，`risk-destructive` 破坏数据。`skillock audit` 只报这一类，有错误级命中时退出码是 1，每条都带文件、行号和原文。文档里写「禁止这样做」的、被引号或反引号包住且上下文说明它是清单或数据的，都不报。`optimize` 会拿掉带错误级风险的技能，`--keep-risky` 可以保留。
 
 版本钉读 `compatibility`，也读以产品名命名的 metadata，例如 `skillock.opencode = ">=2,<3"`。没写比较符的版本只匹配这个前缀，更后面的组件算漂移。token 是预算：4 个 ASCII 字符算 1 个，每个非 ASCII 字符算 1 个，不是模型分词器。启动数更要紧，因为每个 `name` 和 `description` 都会先被加载。
 

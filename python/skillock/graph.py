@@ -11,6 +11,11 @@ TOOL_FAMILIES = {
     "readonly": {"readonly", "read-only", "read_only", "read", "grep", "glob", "search"},
 }
 
+_NORMALIZED_FAMILIES = {
+    family: {member.replace("-", "").replace("_", "") for member in members}
+    for family, members in TOOL_FAMILIES.items()
+}
+
 # Pairs of families that should not co-activate.
 FAMILY_CLASHES = (("shell", "readonly"), ("write", "readonly"))
 
@@ -92,6 +97,25 @@ def _pair_label(left, right):
     return _label(left), _label(right)
 
 
+def _derive(skill, content_words):
+    """Per-skill text work, done once instead of once per pair."""
+    lines = []
+    for sentence in _sentences(skill.body):
+        polarity = _polarity(sentence)
+        if polarity is None:
+            continue
+        words = content_words(sentence)
+        if len(words) < 3:
+            continue
+        lines.append((polarity, words, sentence[:120]))
+    return {
+        "words": content_words(f"{skill.name} {skill.description}"),
+        "lines": lines,
+        "tools": _tool_families(getattr(skill, "allowed_tools", None)),
+        "paths": _path_intents(skill.body),
+    }
+
+
 def build_graph(skills, content_words, jaccard, pin_conflict_pairs=None):
     """Build the conflict graph.
 
@@ -108,12 +132,14 @@ def build_graph(skills, content_words, jaccard, pin_conflict_pairs=None):
         seen.add(key)
         edges.append(edge)
 
+    derived = [_derive(skill, content_words) for skill in skills]
+
     for i in range(len(skills)):
         for j in range(i + 1, len(skills)):
-            _trigger_overlap(skills, i, j, content_words, jaccard, add)
-            _instruction_conflict(skills, i, j, content_words, jaccard, add)
-            _tool_clash(skills, i, j, add)
-            _path_conflict(skills, i, j, add)
+            _trigger_overlap(skills, derived, i, j, jaccard, add)
+            _instruction_conflict(skills, derived, i, j, jaccard, add)
+            _tool_clash(skills, derived, i, j, add)
+            _path_conflict(skills, derived, i, j, add)
 
     for i, j, reason in pin_conflict_pairs or ():
         add(Edge("pin-conflict", True, i, j, reason))
@@ -123,12 +149,10 @@ def build_graph(skills, content_words, jaccard, pin_conflict_pairs=None):
     return Graph(edges, nodes)
 
 
-def _trigger_overlap(skills, i, j, content_words, jaccard, add):
+def _trigger_overlap(skills, derived, i, j, jaccard, add):
     left, right = skills[i], skills[j]
-    text_i = f"{left.name} {left.description}"
-    text_j = f"{right.name} {right.description}"
-    words_i = content_words(text_i)
-    words_j = content_words(text_j)
+    words_i = derived[i]["words"]
+    words_j = derived[j]["words"]
     if len(words_i) < 6 or len(words_j) < 6:
         return
     score, shared = jaccard(words_i, words_j)
@@ -173,25 +197,12 @@ def _sentences(body):
     return out
 
 
-def _instruction_conflict(skills, i, j, content_words, jaccard, add):
-    lines = []
-    for index in (i, j):
-        for sentence in _sentences(skills[index].body):
-            polarity = _polarity(sentence)
-            if polarity is None:
+def _instruction_conflict(skills, derived, i, j, jaccard, add):
+    for left in derived[i]["lines"]:
+        for right in derived[j]["lines"]:
+            if left[0] == right[0]:
                 continue
-            words = content_words(sentence)
-            if len(words) < 3:
-                continue
-            lines.append((index, polarity, words, sentence[:120]))
-    for a in range(len(lines)):
-        for b in range(a + 1, len(lines)):
-            if lines[a][0] == lines[b][0] or lines[a][1] == lines[b][1]:
-                continue
-            # Only edges between the pair (i, j)
-            if {lines[a][0], lines[b][0]} != {i, j}:
-                continue
-            score, shared = jaccard(lines[a][2], lines[b][2])
+            score, shared = jaccard(left[1], right[1])
             if len(shared) >= 3 and score >= 0.6:
                 add(
                     Edge(
@@ -199,8 +210,8 @@ def _instruction_conflict(skills, i, j, content_words, jaccard, add):
                         False,
                         i,
                         j,
-                        f"{_label(skills[lines[a][0]])} says \"{lines[a][3]}\", "
-                        f"{_label(skills[lines[b][0]])} says \"{lines[b][3]}\"",
+                        f"{_label(skills[i])} says \"{left[2]}\", "
+                        f"{_label(skills[j])} says \"{right[2]}\"",
                     )
                 )
 
@@ -212,15 +223,14 @@ def _tool_families(tools):
         # also try with hyphens
         raw = tool.strip().lower()
         for family, members in TOOL_FAMILIES.items():
-            normalized = {m.replace("-", "").replace("_", "") for m in members}
-            if key in normalized or raw in members:
+            if key in _NORMALIZED_FAMILIES[family] or raw in members:
                 found.add(family)
     return found
 
 
-def _tool_clash(skills, i, j, add):
-    left = _tool_families(getattr(skills[i], "allowed_tools", None))
-    right = _tool_families(getattr(skills[j], "allowed_tools", None))
+def _tool_clash(skills, derived, i, j, add):
+    left = derived[i]["tools"]
+    right = derived[j]["tools"]
     if not left or not right:
         return
     for a, b in FAMILY_CLASHES:
@@ -252,9 +262,9 @@ def _path_intents(body):
     return found
 
 
-def _path_conflict(skills, i, j, add):
-    left = _path_intents(skills[i].body)
-    right = _path_intents(skills[j].body)
+def _path_conflict(skills, derived, i, j, add):
+    left = derived[i]["paths"]
+    right = derived[j]["paths"]
     for a, b in PATH_OPPOSITES:
         if (a in left and b in right) or (b in left and a in right):
             la, lb = _pair_label(skills[i], skills[j])

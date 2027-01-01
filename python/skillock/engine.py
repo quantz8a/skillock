@@ -299,11 +299,15 @@ class Frontmatter:
     body: str = ""
     errors: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    body_line: int = 1
 
 
 def parse_document(raw):
     front, body = _split_frontmatter(raw)
     doc = _parse_frontmatter(front)
+    lead = len(body) - len(body.lstrip())
+    # File line of the first body character, so findings can point at a line.
+    doc.body_line = 3 + front.count("\n") + body.count("\n", 0, lead)
     doc.body = body.strip()
     return doc
 
@@ -540,6 +544,7 @@ class Skill:
     parse_errors: list
     parse_warnings: list
     allowed_tools: list = field(default_factory=list)
+    body_line: int = 1
 
 
 @dataclass
@@ -571,6 +576,7 @@ class Report:
     harness: dict = field(default_factory=dict)
     startup_budget: int = 4000
     body_budget: int = 5000
+    risks: list = field(default_factory=list)
 
 
 @dataclass
@@ -580,6 +586,7 @@ class Options:
     harness: dict = field(default_factory=dict)
     tokenizer: str = "budget"
     strict_conflicts: bool = False
+    keep_risky: bool = False
 
 
 def discover(roots):
@@ -668,6 +675,7 @@ def load_skill(path):
         doc.errors,
         doc.warnings,
         list(doc.allowed_tools),
+        doc.body_line,
     )
 
 
@@ -728,9 +736,11 @@ def _jaccard(a, b):
 
 def analyze(skills, opts):
     from skillock.graph import build_graph, edges_to_findings
+    from skillock.risk import message as risk_message, scan_skill
 
     tokenizer = getattr(opts, "tokenizer", "budget") or "budget"
     findings = []
+    risks = []
     summaries = []
     startup_tokens = 0
     body_tokens = 0
@@ -745,6 +755,9 @@ def analyze(skills, opts):
         for warning in skill.parse_warnings:
             findings.append(Finding("warning", "spec-metadata", f"{_display(skill.path)}: {warning}"))
         _validate(skill, findings)
+        for hit in scan_skill(skill):
+            risks.append(dict(hit, path=_display(skill.path), skill=_label(skill)))
+            findings.append(Finding(hit["level"], hit["code"], risk_message(_display(skill.path), hit)))
         if body > opts.body_budget:
             findings.append(
                 Finding(
@@ -770,7 +783,8 @@ def analyze(skills, opts):
     return Report(summaries, findings, startup_tokens, body_tokens, graph, tokenizer,
                   harness=dict(opts.harness) if hasattr(opts, "harness") else {},
                   startup_budget=getattr(opts, "startup_budget", 4000),
-                  body_budget=getattr(opts, "body_budget", 5000))
+                  body_budget=getattr(opts, "body_budget", 5000),
+                  risks=risks)
 
 
 def _validate(skill, findings):
@@ -900,6 +914,9 @@ def render(report):
     )
     if graph is not None:
         head += f" · {len(graph.edges)} conflicts · hard {graph.hard_count} · soft {graph.soft_count}"
+    risks = getattr(report, "risks", None) or []
+    if risks:
+        head += f" · risks {len(risks)}"
     if tokenizer != "budget":
         head += f" · tokenizer {tokenizer}"
     cache_total = getattr(report, "cache_total", 0) or 0
@@ -939,6 +956,18 @@ def to_json(report):
         "findings": [
             {"level": finding.level, "code": finding.code, "message": finding.message}
             for finding in report.findings
+        ],
+        "risks": [
+            {
+                "code": hit["code"],
+                "level": hit["level"],
+                "summary": hit["summary"],
+                "path": hit["path"],
+                "line": hit["line"],
+                "where": hit["where"],
+                "evidence": hit["evidence"],
+            }
+            for hit in (getattr(report, "risks", None) or [])
         ],
     }
     graph = getattr(report, "graph", None)

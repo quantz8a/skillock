@@ -11,7 +11,9 @@ After installing a new skill or upgrading a harness, run `skillock check` in the
 
 The first line of the report is the budget and conflict-graph counts. Errors mean duplicate names, a broken Agent Skills manifest, version pins that cannot be true together, or an installed harness sitting outside a pin. Warnings mean trigger overlap, opposite instructions (including Chinese 必须/禁止), tool-family clashes, opposite path intents, or a body over the activation budget.
 
-Optional: `skillock optimize --lock` keeps a maximal set that can be installed together and writes `SKILLOCK.toml`. With `--strict-conflicts`, soft conflict edges become hard constraints.
+Optional: `skillock optimize --lock` keeps a maximal set that can be installed together and writes `SKILLOCK.toml`. With `--strict-conflicts`, soft conflict edges become hard constraints. A skill with an error-level dangerous instruction is dropped unless `--keep-risky` is passed.
+
+Optional: `skillock audit` reports only dangerous instructions in descriptions and bodies: piping a download into a shell, sending a credential over the network, turning off a safety check, telling the agent to ignore its own instructions or to hide what it did, and destructive commands. A clause that forbids the action, or a command quoted as an example or a blocklist entry, is not reported.
 
 Optional: `skillock layout --lock` puts unchanged skills first and changed skills last so the prompt prefix can stay in the KV cache. A `cache-order` warning means a dirty skill still sits in front of an unchanged one.
 
