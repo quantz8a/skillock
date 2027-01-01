@@ -26,6 +26,8 @@ Install the skill with one command:
 npx skills add quantz8a/skillock -g -y
 ```
 
+DeepSeek Harness reads the same `SKILL.md` format: put `skills/skillock` in `.dsh/skills` for one project or in `$DSH_HOME/skills` (default `~/.dsh/skills`) for every workspace, and skillock scans both.
+
 Python 3.9 or newer is enough to run the checker. Nothing to compile, and the same command runs on macOS, Linux, and Windows:
 
 ```
@@ -76,7 +78,7 @@ That example pack is the failure mode already written down in public issue track
 
 The first report line also prints the conflict graph: `N conflicts · hard H · soft S`. JSON reports include a `graph` object.
 
-Pins are read from `compatibility` (`opencode >= 2`, `Claude Code >= 2.1.296`, a bare `openclaw 2026.9.8`) and from metadata keys named after the product (`skillock.opencode = ">=2,<3"`). A bare version matches that prefix and excludes newer components, which is the drift caveman users keep filing.
+Pins are read from `compatibility` (`opencode >= 2`, `Claude Code >= 2.1.296`, a bare `openclaw 2026.9.8`) and from metadata keys named after the product (`skillock.opencode = ">=2,<3"`). A bare version matches that prefix and excludes newer components, which is the drift caveman users keep filing. DeepSeek Harness pins work the same way: `dsh`, `deepseek`, `deepseek-harness` and `DeepSeek Harness` all resolve to `dsh`.
 
 Token counts default to a budget: four ASCII characters per token, one token per non-ASCII character. Pass `--tokenizer cl100k` (needs `pip install 'skillock[tokens]'`) for tiktoken counts. The leaderboard stays on `budget` unless you pass the flag. The startup number matters more than the body number, because agents load every `name` and `description` up front and load a body only when that skill activates.
 
@@ -90,7 +92,7 @@ skillock lock examples --harness opencode=2.0.1
 
 The next `skillock check` warns when a file moves. Exit status is 1 when any error is present. `--strict` does the same for warnings.
 
-With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, and `.codex` skill directories in the current project. `--user` adds the same directories under `$HOME`. Pass a directory to scan anywhere else, including a local Codex++ install.
+With no paths, skillock scans `./skills`, `./examples`, and the `.agents`, `.claude`, `.codex`, and `.dsh` skill directories in the current project. `--user` adds the same directories under `$HOME`, plus `$DSH_HOME/skills` when DeepSeek Harness keeps its home elsewhere (default `~/.dsh/skills`). Pass a directory to scan anywhere else, including a local Codex++ install.
 
 ## Optimize
 
@@ -304,9 +306,9 @@ Apple 芯片的二进制在 [v0.1.0](https://github.com/quantz8a/skillock/releas
 
 安全检查只在 Python 版里：`risk-remote-exec` 把下载直接管道给 shell，`risk-secret-exfil` 读凭据再外传，`risk-guard-bypass` 关掉校验，`risk-instruction-override` 让 agent 忽略上级指令，`risk-conceal` 让 agent 对用户隐瞒，`risk-destructive` 破坏数据。`skillock audit` 只报这一类，有错误级命中时退出码是 1，每条都带文件、行号和原文。文档里写「禁止这样做」的、被引号或反引号包住且上下文说明它是清单或数据的，都不报。`optimize` 会拿掉带错误级风险的技能，`--keep-risky` 可以保留。
 
-版本钉读 `compatibility`，也读以产品名命名的 metadata，例如 `skillock.opencode = ">=2,<3"`。没写比较符的版本只匹配这个前缀，更后面的组件算漂移。token 是预算：4 个 ASCII 字符算 1 个，每个非 ASCII 字符算 1 个，不是模型分词器。启动数更要紧，因为每个 `name` 和 `description` 都会先被加载。
+版本钉读 `compatibility`，也读以产品名命名的 metadata，例如 `skillock.opencode = ">=2,<3"`。没写比较符的版本只匹配这个前缀，更后面的组件算漂移。DeepSeek Harness 的钉也一样：`dsh`、`deepseek`、`deepseek-harness`、`DeepSeek Harness` 都归一成 `dsh`。token 是预算：4 个 ASCII 字符算 1 个，每个非 ASCII 字符算 1 个，不是模型分词器。启动数更要紧，因为每个 `name` 和 `description` 都会先被加载。
 
-`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex` 技能目录。`--user` 再加 `$HOME` 下的同名目录。
+`skillock lock` 把留下的路径和 SHA-256 写进 `SKILLOCK.toml`。有错误时退出码是 1，`--strict` 连警告也算失败。不给路径时扫 `./skills`、`./examples`，以及项目里的 `.agents`、`.claude`、`.codex`、`.dsh` 技能目录。`--user` 再加 `$HOME` 下的同名目录，以及 `$DSH_HOME/skills`（默认 `~/.dsh/skills`）。
 
 `skillock optimize` 自动收成一组能一起装的技能。它会拿掉不合规范的清单、重名里多出来的那份、已装版本对不上的钉；钉还是互斥时，拿掉和别人冲突最多的那一个。启动 token 仍超过 `--budget`（默认 4000）时，从 name 和 description 最大的开始拿掉。正文超预算只报告，不改写技能。它不编辑、不删除 `SKILL.md`。`--lock` 把留下的那一组写成锁文件。示例目录加上 `--harness opencode=2.0.1` 的结果是留下 3 个、拿掉 3 个、启动 84 token。`planner` 还在，正文仍然超过激活预算。
 

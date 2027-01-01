@@ -4,6 +4,10 @@ use std::cmp::Ordering;
 
 /// Longest phrases first so "claude code" wins over "claude".
 const PRODUCTS: &[(&str, &str)] = &[
+    ("deepseek harness", "dsh"),
+    ("deepseek-harness", "dsh"),
+    ("deepseek", "dsh"),
+    ("dsh", "dsh"),
     ("claude code", "claude"),
     ("claude-code", "claude"),
     ("open claw", "openclaw"),

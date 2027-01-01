@@ -8,6 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PRODUCTS = (
+    ("deepseek harness", "dsh"),
+    ("deepseek-harness", "dsh"),
+    ("deepseek", "dsh"),
+    ("dsh", "dsh"),
     ("claude code", "claude"),
     ("claude-code", "claude"),
     ("open claw", "openclaw"),
@@ -630,7 +634,7 @@ def _push(path, found, seen):
 
 def local_roots(cwd):
     roots = []
-    for rel in (".agents/skills", ".claude/skills", ".codex/skills", "skills", "examples"):
+    for rel in (".agents/skills", ".claude/skills", ".codex/skills", ".dsh/skills", "skills", "examples"):
         path = Path(cwd) / rel
         if path.is_dir():
             roots.append(path)
@@ -639,11 +643,16 @@ def local_roots(cwd):
 
 def user_roots():
     home = os.environ.get("HOME") or os.environ.get("USERPROFILE")
-    if not home:
-        return []
     roots = []
-    for rel in (".agents/skills", ".claude/skills", ".codex/skills"):
-        path = Path(home) / rel
+    if home:
+        for rel in (".agents/skills", ".claude/skills", ".codex/skills"):
+            path = Path(home) / rel
+            if path.is_dir():
+                roots.append(path)
+    # DeepSeek Harness keeps user skills in $DSH_HOME/skills (default ~/.dsh/skills).
+    dsh_home = os.environ.get("DSH_HOME") or (str(Path(home) / ".dsh") if home else None)
+    if dsh_home:
+        path = Path(dsh_home) / "skills"
         if path.is_dir():
             roots.append(path)
     return roots

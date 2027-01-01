@@ -60,6 +60,7 @@ pub fn local_roots(cwd: &Path) -> Vec<PathBuf> {
         ".agents/skills",
         ".claude/skills",
         ".codex/skills",
+        ".dsh/skills",
         "skills",
         "examples",
     ]
@@ -70,18 +71,26 @@ pub fn local_roots(cwd: &Path) -> Vec<PathBuf> {
 }
 
 pub fn user_roots() -> Vec<PathBuf> {
-    let Some(home) = home_dir() else {
-        return Vec::new();
-    };
-    [
-        ".agents/skills",
-        ".claude/skills",
-        ".codex/skills",
-    ]
-    .into_iter()
-    .map(|rel| home.join(rel))
-    .filter(|path| path.is_dir())
-    .collect()
+    let mut roots = Vec::new();
+    if let Some(home) = home_dir() {
+        for rel in [".agents/skills", ".claude/skills", ".codex/skills"] {
+            let path = home.join(rel);
+            if path.is_dir() {
+                roots.push(path);
+            }
+        }
+    }
+    // DeepSeek Harness keeps user skills in $DSH_HOME/skills (default ~/.dsh/skills).
+    let dsh_home = std::env::var_os("DSH_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".dsh")));
+    if let Some(dsh_home) = dsh_home {
+        let path = dsh_home.join("skills");
+        if path.is_dir() {
+            roots.push(path);
+        }
+    }
+    roots
 }
 
 pub fn home_dir() -> Option<PathBuf> {

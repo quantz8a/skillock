@@ -518,8 +518,9 @@ hook install writes a git pre-commit that runs `skillock check --strict`
 when SKILL.md files change.
 
 With no paths, skillock scans ./skills, ./examples, and the
-.agents, .claude, and .codex skill directories in the
-current project. Add --user to also scan those directories in $HOME.
+.agents, .claude, .codex, and .dsh skill directories in the
+current project. Add --user to also scan those directories in $HOME,
+plus $DSH_HOME/skills (default ~/.dsh/skills) for DeepSeek Harness.
 If the project has none, the home directories are scanned anyway.
 
 SKILLOCK.toml records harness versions, tokenizer, and budgets alongside
